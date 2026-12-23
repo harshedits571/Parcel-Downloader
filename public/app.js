@@ -1713,8 +1713,6 @@ function render() {
   $("#start").disabled = !ready;
   $("#choose").disabled = !supported;
   $("#unsupported").hidden = supported;
-  const tipEl = $("#folder-tip");
-  if (tipEl) tipEl.hidden = !supported || !!destination;
   $("#clear").disabled = !!active || !jobs.length;
   const sel = $("#concurrency");
   if (sel) sel.value = String(maxParallel);
