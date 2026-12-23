@@ -20,7 +20,6 @@ const empty =
   '<div class="empty"><svg width="80" height="62" viewBox="0 0 80 62" stroke="#7665b4" stroke-width="2" stroke-linejoin="round" fill="none"><ellipse cx="40" cy="54" rx="32" ry="5" fill="#efedf9" stroke="none"/><path d="M11 35 22 17h36l11 18v16H11Z" fill="#eeeaff"/><path d="M11 35h18q11 15 22 0h18v16H11Z" fill="#ded5ff"/><path d="M40 3v24m-7-7 7 7 7-7M8 12l6 5m51 0 6-5" stroke-linecap="round" stroke="#6541e5"/></svg>';
 const $valid = /^[-_a-zA-Z0-9]{1,200}$/;
 const MAX_ATTEMPTS = 3;
-
 function parse(link) {
   const url = new URL(link);
   if (
@@ -46,7 +45,6 @@ function parse(link) {
   const folder = m?.[1] === "folders" || url.pathname.includes("folderview");
   return { id, key, folder, type: ext ? type : "", ext };
 }
-
 function driveUrl(f) {
   const id = encodeURIComponent(f.id);
   const rk = f.key ? "&resourcekey=" + encodeURIComponent(f.key) : "";
@@ -69,7 +67,6 @@ function driveUrl(f) {
   }
   return "https://drive.google.com/uc?export=download&id=" + id + rk;
 }
-
 let jobs = [],
   destination,
   active,
@@ -80,19 +77,18 @@ let jobs = [],
   dirty = false,
   toastTimer = null,
   maxParallel = 3;
-
 try {
   const saved = Number(localStorage.getItem("parcel-concurrency"));
   if ([1, 2, 3, 5].includes(saved)) maxParallel = saved;
 } catch {}
-
 const fileFilters = new Map();
 const fileQueries = new Map();
 const fileControllers = new Map();
 const speedTrack = new Map(); // key -> { bytes, time, bps }
 const inFlight = new Set();
-
-const supported = typeof window.showDirectoryPicker === "function";
+const supported =
+  typeof window.showDirectoryPicker === "function" &&
+  typeof AbortSignal.any === "function";
 const warn = (t) => ($("#alert").textContent = t);
 const escape = (s) =>
   String(s ?? "")
@@ -118,7 +114,6 @@ const fmtEta = (sec) => {
   const h = Math.floor(m / 60);
   return h + "h " + (m % 60) + "m left";
 };
-
 function toast(msg) {
   const el = $("#toast");
   if (!el) return;
@@ -127,7 +122,6 @@ function toast(msg) {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => (el.hidden = true), 2600);
 }
-
 async function copyText(text, label = "Copied link") {
   try {
     await navigator.clipboard.writeText(text);
@@ -144,7 +138,6 @@ async function copyText(text, label = "Copied link") {
     toast(ok ? label : "Could not copy link");
   }
 }
-
 function recordSpeed(key, bytes) {
   const now = performance.now();
   const prev = speedTrack.get(key);
@@ -162,14 +155,12 @@ function recordSpeed(key, bytes) {
   }
   return prev.bps;
 }
-
 const getSpeed = (key) => {
   const rec = speedTrack.get(key);
   if (!rec) return 0;
   if (performance.now() - rec.time > 4000) return 0;
   return rec.bps;
 };
-
 const database = new Promise((resolve, reject) => {
   const r = indexedDB.open("parcel-stream", 1);
   r.onupgradeneeded = () =>
@@ -177,7 +168,6 @@ const database = new Promise((resolve, reject) => {
   r.onsuccess = () => resolve(r.result);
   r.onerror = () => reject(r.error);
 });
-
 async function store(j) {
   dirty = true;
   try {
@@ -195,7 +185,6 @@ async function store(j) {
     );
   }
 }
-
 async function deleteJobFromDb(uid) {
   try {
     const db = await database;
@@ -207,7 +196,6 @@ async function deleteJobFromDb(uid) {
     });
   } catch {}
 }
-
 async function restore() {
   try {
     const db = await database;
@@ -218,11 +206,19 @@ async function restore() {
       r.onerror = () => reject(r.error);
     });
     for (const j of jobs) {
+      for (const f of j.nodes)
+        if (f.check) {
+          f.bytes = savedBytes(f);
+          delete f.assembly;
+          delete f.retryAt;
+        }
       if (!["Saved", "Needs attention"].includes(j.state)) j.state = "Paused";
       for (const f of j.nodes)
         if (["Saving", "Retrying"].includes(f.state)) {
           f.state = "Waiting";
-          f.bytes = 0;
+          f.bytes = savedBytes(f);
+          delete f.assembly;
+          delete f.retryAt;
         }
     }
   } catch {
@@ -231,7 +227,6 @@ async function restore() {
   ready = true;
   render();
 }
-
 const sleep = (ms, signal) =>
   new Promise((resolve, reject) => {
     if (signal?.aborted)
@@ -246,24 +241,40 @@ const sleep = (ms, signal) =>
     };
     signal?.addEventListener("abort", onAbort, { once: true });
   });
-
+// Consent exists only in this tab, for one specific file and Google form.
+const reviews = new WeakMap(),
+  approvals = new WeakMap();
 async function request(f, signal, offset = null) {
   const r = await fetch(f.folder ? "/listing" : "/media", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ id: f.id, key: f.key, type: f.type, offset }),
-    signal,
+    body: JSON.stringify({
+      id: f.id,
+      key: f.key,
+      type: f.type,
+      approval: approvals.get(f),
+      offset,
+    }),
+    signal:
+      offset === null
+        ? signal
+        : AbortSignal.any([signal, AbortSignal.timeout(120000)]),
     cache: "no-store",
   });
   if (!r.ok) {
-    const msg =
-      (await r.json().catch(() => null))?.error ||
-      "Service unavailable (" + r.status + ")";
+    const problem = await r.json().catch(() => null);
+    if (problem?.review?.id === f.id) {
+      approvals.delete(f);
+      reviews.set(f, problem.review);
+      if (!f.name && problem.review.label)
+        f.name = problem.review.label.replace(/\s*\([^()]+\)\s*$/, "").trim();
+    } else if (r.status < 500) reviews.delete(f);
+    const msg = problem?.error || "Service unavailable (" + r.status + ")";
     throw Object.assign(Error(msg), {
       permanent: r.status < 500 && r.status !== 429,
     });
   }
-
+  reviews.delete(f);
   if (!f.folder) {
     const mime = r.headers.get("content-type") || "";
     if (
@@ -285,76 +296,12 @@ async function request(f, signal, offset = null) {
   }
   return r;
 }
-
 const video = (f) =>
   /\.(mov|mp4|m4v|webm|mkv|avi|mxf|mts|m2ts)$/i.test(
     (f.name || f.local || "").trim(),
   );
 const permanent = (message) =>
   Object.assign(Error(message), { permanent: true });
-// Commit a range to the writer only after its offset, version and actual byte count match.
-async function download(f, signal) {
-  const first = await request(f, signal, !f.type && video(f) ? 0 : null);
-  if (first.status !== 206 && !first.headers.has("x-parcel-range"))
-    return first;
-  const total = Number(first.headers.get("x-parcel-length"));
-  const version = first.headers.get("x-parcel-version");
-  let offset = 0,
-    initial = first;
-  const stream = new ReadableStream(
-    {
-      async pull(ctrl) {
-        if (!Number.isSafeInteger(total) || total <= 0)
-          throw permanent("Drive omitted the full video size.");
-        for (let attempt = 0; attempt < 3; attempt++) {
-          signal.throwIfAborted();
-          try {
-            const r = initial || (await request(f, signal, offset));
-            initial = null;
-            const end = Math.min(offset + 4194304, total);
-            const range =
-              r.headers.get("x-parcel-range") ||
-              r.headers
-                .get("content-range")
-                ?.replace(/^bytes /, "")
-                .replace("-", "/");
-            if (
-              range !== [offset, end - 1, total].join("/") ||
-              version !== r.headers.get("x-parcel-version")
-            ) {
-              await r.body?.cancel();
-              throw permanent(
-                "Drive's file version or byte range changed. Retry to start this file again.",
-              );
-            }
-            const part = new Uint8Array(end - offset);
-            let n = 0;
-            for await (const chunk of r.body) {
-              if (chunk.length > part.length - n)
-                throw permanent(
-                  "Oversized response from Drive. No file saved.",
-                );
-              part.set(chunk, n);
-              n += chunk.length;
-            }
-            if (n !== part.length)
-              throw Error("Incomplete video range at " + size(offset) + ".");
-            ctrl.enqueue(part);
-            offset = end;
-            if (offset === total) ctrl.close();
-            return;
-          } catch (e) {
-            if (e.permanent || signal.aborted || attempt === 2) throw e;
-            await sleep(500 * (attempt + 1), signal);
-          }
-        }
-      },
-    },
-    { highWaterMark: 0 },
-  );
-  return new Response(stream, { headers: first.headers });
-}
-
 // Plan siblings in Drive order. A disallowed child must never fail its parent.
 const clean = (name) => {
   let s =
@@ -517,18 +464,22 @@ async function digest(file) {
   ).join("");
 }
 async function saveFile(j, f, signal, original = null) {
-  f.bytes = 0;
+  f.bytes = savedBytes(f);
+  delete f.assembly;
+  delete f.retryAt;
   speedTrack.delete(f);
   const r = original
     ? new Response(original.stream(), {
         headers: { "x-parcel-length": String(original.size) },
       })
-    : await download(f, signal);
+    : await download(j, f, signal);
   const len = r.headers.get("x-parcel-length");
   f.total = len === null ? null : Number(len);
   const dir = await parent(j, f);
   if (!f.name)
     f.name = decodeURIComponent(r.headers.get("x-parcel-name") || "") || f.id;
+  let written = 0;
+  const assembling = !original && !!f.check;
   let file,
     writer,
     reader = r.body.getReader(),
@@ -554,7 +505,6 @@ async function saveFile(j, f, signal, original = null) {
         ),
         { permanent: true },
       );
-
     if (
       /\.(mp4|mov|m4v)$/i.test(f.name || "") &&
       !validAtom(firstBytes(prefix))
@@ -571,8 +521,11 @@ async function saveFile(j, f, signal, original = null) {
     const write = async (chunk) => {
       signal.throwIfAborted();
       await writer.write(chunk);
-      f.bytes += chunk.length;
-      recordSpeed(f, f.bytes);
+      written += chunk.length;
+      if (!assembling) {
+        f.bytes = written;
+        recordSpeed(f, f.bytes);
+      }
       dirty = true;
     };
     for (const part of prefix) await write(part);
@@ -582,19 +535,23 @@ async function saveFile(j, f, signal, original = null) {
       if (done) break;
       await write(value);
     }
-    if (f.total != null && f.bytes !== f.total)
+    if (f.total != null && written !== f.total)
       throw Error("Incomplete file. Retry download.");
     signal.throwIfAborted();
     await writer.close();
     writer = null;
     const result = await file.getFile();
-    if (result.size !== f.bytes) throw Error("Saved size mismatch");
+    f.bytes = written;
+    if (result.size !== written) throw Error("Saved size mismatch");
     f.modified = result.lastModified;
     f.hash = await digest(result);
     f.state = "Saved";
     f.error = "";
     f.userPaused = false;
     f.imported = !!original;
+    reviews.delete(f);
+    approvals.delete(f);
+    if (f.check) await discardParts(j, f);
   } finally {
     speedTrack.delete(f);
     await reader.cancel().catch(() => {});
@@ -607,7 +564,6 @@ async function saveFile(j, f, signal, original = null) {
       } catch {}
   }
 }
-
 function firstBytes(parts) {
   const out = new Uint8Array(16);
   let at = 0;
@@ -707,7 +663,6 @@ async function importOriginal(j, f, file) {
     next();
   }
 }
-
 async function processNode(j, f, jobSignal) {
   const fileCtrl = new AbortController();
   const onJobAbort = () => fileCtrl.abort(jobSignal.reason);
@@ -715,7 +670,6 @@ async function processNode(j, f, jobSignal) {
   fileControllers.set(f, fileCtrl);
   inFlight.add(f);
   const signal = fileCtrl.signal;
-
   try {
     for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
       signal.throwIfAborted();
@@ -730,12 +684,16 @@ async function processNode(j, f, jobSignal) {
       } catch (e) {
         if (jobSignal.aborted) {
           f.state = f.userPaused ? "Paused" : "Waiting";
-          f.bytes = 0;
+          f.bytes = savedBytes(f);
+          delete f.assembly;
+          delete f.retryAt;
           throw e;
         }
         if (fileCtrl.signal.aborted && f.userPaused) {
           f.state = "Paused";
-          f.bytes = 0;
+          f.bytes = savedBytes(f);
+          delete f.assembly;
+          delete f.retryAt;
           f.error = "";
           break;
         }
@@ -752,7 +710,9 @@ async function processNode(j, f, jobSignal) {
           } else {
             f.error = e.message || "Download failed";
           }
-          f.bytes = 0;
+          f.bytes = savedBytes(f);
+          delete f.assembly;
+          delete f.retryAt;
           break;
         }
         f.state = "Retrying";
@@ -763,12 +723,16 @@ async function processNode(j, f, jobSignal) {
         } catch {
           if (jobSignal.aborted) {
             f.state = f.userPaused ? "Paused" : "Waiting";
-            f.bytes = 0;
+            f.bytes = savedBytes(f);
+            delete f.assembly;
+            delete f.retryAt;
             throw e;
           }
           if (f.userPaused) {
             f.state = "Paused";
-            f.bytes = 0;
+            f.bytes = savedBytes(f);
+            delete f.assembly;
+            delete f.retryAt;
             f.error = "";
             break;
           }
@@ -783,7 +747,6 @@ async function processNode(j, f, jobSignal) {
   }
   await store(j);
 }
-
 async function verify(j, signal) {
   for (const f of j.nodes) {
     signal.throwIfAborted();
@@ -801,12 +764,13 @@ async function verify(j, signal) {
     } catch {
       f.state = "Failed";
       f.error = "File missing or changed";
-      f.bytes = 0;
+      f.bytes = savedBytes(f);
+      delete f.assembly;
+      delete f.retryAt;
       await store(j);
     }
   }
 }
-
 async function run(j) {
   const signal = controller.signal;
   try {
@@ -852,14 +816,15 @@ async function run(j) {
     for (const f of j.nodes)
       if (["Retrying", "Saving"].includes(f.state)) {
         f.state = f.userPaused ? "Paused" : "Waiting";
-        f.bytes = 0;
+        f.bytes = savedBytes(f);
+        delete f.assembly;
+        delete f.retryAt;
       }
   }
   await store(j);
   active = null;
   next();
 }
-
 function next() {
   render();
   if (active) return;
@@ -870,7 +835,6 @@ function next() {
     run(j);
   }
 }
-
 const btn = (action, title, index = "", cls = "") =>
   '<button data-action="' +
   action +
@@ -881,7 +845,6 @@ const btn = (action, title, index = "", cls = "") =>
   ">" +
   title +
   "</button>";
-
 function jobProgressStats(j) {
   const files = j.nodes.filter((f) => !f.folder);
   const done = files.filter((f) => f.state === "Saved").length;
@@ -903,18 +866,23 @@ function jobProgressStats(j) {
   const bps = activeFiles.reduce((n, f) => n + getSpeed(f), 0);
   const remainingBytes =
     allTotalsKnown && knownTotal > downloaded ? knownTotal - downloaded : 0;
-  const eta = bps > 0 && remainingBytes > 0 ? remainingBytes / bps : 0;
+  const eta =
+    !failed && !pausedFiles && bps > 0 && remainingBytes > 0
+      ? remainingBytes / bps
+      : 0;
   const frac =
-    files.reduce(
-      (n, f) =>
-        n +
-        (f.state === "Saved"
-          ? 1
-          : f.total
-            ? Math.min(0.99, (f.bytes || 0) / f.total)
-            : 0),
-      0,
-    ) / (files.length || 1);
+    allTotalsKnown && knownTotal
+      ? downloaded / knownTotal
+      : files.reduce(
+          (n, f) =>
+            n +
+            (f.state === "Saved"
+              ? 1
+              : f.total
+                ? Math.min(0.99, (f.bytes || 0) / f.total)
+                : 0),
+          0,
+        ) / (files.length || 1);
   const pct = j.state === "Saved" ? 100 : Math.min(99, Math.round(frac * 100));
   return {
     files,
@@ -932,7 +900,6 @@ function jobProgressStats(j) {
     pct,
   };
 }
-
 function renderFileList(j, busy, jobPaused) {
   const filter = fileFilters.get(j.uid) || "all";
   const query = (fileQueries.get(j.uid) || "").trim().toLowerCase();
@@ -955,7 +922,6 @@ function renderFileList(j, busy, jobPaused) {
     });
   if (!matches.length)
     return '<div class="file-empty">No files match this filter.</div>';
-
   return matches
     .map(({ f, i }) => {
       const url = driveUrl(f);
@@ -1007,13 +973,17 @@ function renderFileList(j, busy, jobPaused) {
       if (f.imported) metaParts.push("Imported locally");
       if (f.local && f.name && f.name !== f.local)
         metaParts.push("Drive: " + f.name);
-
+      if (f.check) metaParts.push(size(savedBytes(f)) + " checkpointed");
       const fileActions = [];
+      if (reviews.has(f))
+        fileActions.push(btn("review", "Review warning", i, "important"));
+      if (!busy && f.check) fileActions.push(btn("restart", "Restart file", i));
       if (!f.folder) {
         if (busy && (isActiveFile || isWaiting))
           fileActions.push(btn("pause-one", "Pause", i));
         else if (isPausedFile) fileActions.push(btn("resume-one", "Resume", i));
-        if (isFailed) fileActions.push(btn("one", "Retry", i));
+        if (isFailed && !busy && !reviews.has(f))
+          fileActions.push(btn("one", "Retry", i));
         if (isFailed && !busy && (f.name || f.local))
           fileActions.push(btn("import", "Import original", i));
       } else if (isFailed) {
@@ -1029,7 +999,6 @@ function renderFileList(j, busy, jobPaused) {
           "</a>",
       );
       fileActions.push(btn("copy-one", "Copy", i));
-
       return (
         '<div class="file"><div class="file-info"><div class="file-name">' +
         escape([...f.path, f.local || f.name || f.id].join(" / ")) +
@@ -1059,7 +1028,6 @@ function renderFileList(j, busy, jobPaused) {
     })
     .join("");
 }
-
 function renderFileToolbar(j) {
   const filter = fileFilters.get(j.uid) || "all";
   const query = fileQueries.get(j.uid) || "";
@@ -1102,7 +1070,6 @@ function renderFileToolbar(j) {
     '" /></div>'
   );
 }
-
 function updateLiveStatus() {
   const el = $("#status");
   if (!el) return;
@@ -1114,7 +1081,9 @@ function updateLiveStatus() {
     el.textContent = failedTotal
       ? failedTotal + " failed file" + (failedTotal === 1 ? "" : "s")
       : jobs.length
-        ? "All caught up"
+        ? jobs.some((j) => j.state === "Paused")
+          ? "Paused"
+          : "All caught up"
         : "";
     return;
   }
@@ -1124,7 +1093,198 @@ function updateLiveStatus() {
   if (s.eta > 0) parts.push(fmtEta(s.eta));
   el.textContent = parts.join(" · ");
 }
-
+function updatePanel(node, html) {
+  if (node.rendered === html) return;
+  const target = document.activeElement;
+  const key =
+    node.contains(target) && target.dataset.action ? target.dataset : null;
+  const id = key && target.closest("[data-id]")?.dataset.id;
+  node.rendered = html;
+  node.innerHTML = html;
+  if (key)
+    Array.from(node.querySelectorAll("button"))
+      .find(
+        (b) =>
+          b.dataset.action === key.action &&
+          b.dataset.index === key.index &&
+          b.closest("[data-id]")?.dataset.id === id,
+      )
+      ?.focus({ preventScroll: true });
+}
+function monitor() {
+  const panel = $("#monitor");
+  const j =
+    active ||
+    jobs.find((x) => x.state === "Paused") ||
+    jobs.find((x) => x.state === "Needs attention");
+  panel.hidden = !j;
+  document.body.classList.toggle("tracking", !!j);
+  if (!j) return;
+  const s = jobProgressStats(j),
+    root = j.nodes[0],
+    scanning = j.state === "Scanning",
+    paused = j.state === "Paused";
+  const live = active === j;
+  const pending = j.nodes.filter((f) => reviews.has(f));
+  const show = live
+    ? [...s.activeFiles, ...s.files.filter((f) => f.state === "Paused")].slice(
+        0,
+        5,
+      )
+    : s.files
+        .filter(
+          (f) =>
+            f.state === "Failed" ||
+            f.state === "Paused" ||
+            f.state === "Waiting",
+        )
+        .slice(0, 3);
+  const stats = [
+    ["Files saved", s.done + " / " + s.files.length],
+    [
+      "Transferred",
+      size(s.downloaded) + (s.allTotalsKnown ? " / " + size(s.knownTotal) : ""),
+    ],
+    ["Speed", s.bps ? fmtSpeed(s.bps) : "—"],
+    [
+      "Time left",
+      s.eta
+        ? fmtEta(s.eta).replace(" left", "")
+        : live && !s.allTotalsKnown
+          ? "Unknown"
+          : "—",
+    ],
+  ];
+  const phase = scanning
+    ? "Reading folders"
+    : paused
+      ? "Paused"
+      : j.state === "Saving"
+        ? show.length && show.every((f) => f.assembly != null)
+          ? "Assembling"
+          : "Downloading"
+        : j.state;
+  const current = show
+    .map((f) => {
+      const ix = j.nodes.indexOf(f),
+        speed = getSpeed(f),
+        building = f.assembly != null;
+      const bytes = building ? f.assembly : f.bytes;
+      const pct = f.total
+        ? Math.min(99, Math.round((100 * bytes) / f.total))
+        : null;
+      const remain =
+        speed && f.total > bytes ? fmtEta((f.total - bytes) / speed) : "";
+      const label = building
+        ? "Assembling"
+        : f.retryAt > Date.now()
+          ? "Retrying"
+          : f.state === "Saving"
+            ? fmtSpeed(speed) || "Connecting"
+            : f.state;
+      return (
+        '<div class="stream"><div class="stream-type">' +
+        escape(
+          (f.name || "").match(/\.([a-z0-9]{1,5})$/i)?.[1].toUpperCase() ||
+            "FILE",
+        ) +
+        '</div><div class="stream-info"><strong title="' +
+        attr([...f.path, f.name || f.id].join(" / ")) +
+        '">' +
+        escape(f.local || f.name || f.id) +
+        "</strong><span>" +
+        [label, size(bytes) + (f.total ? " of " + size(f.total) : ""), remain]
+          .filter(Boolean)
+          .join(" · ") +
+        '</span></div><div class="stream-meter">' +
+        (pct === null
+          ? ""
+          : '<progress aria-label="File progress" max="100" value="' +
+            pct +
+            '"></progress>' +
+            pct +
+            "%") +
+        "</div>" +
+        (reviews.has(f)
+          ? btn("review", "Review warning", ix)
+          : live && f.state !== "Paused"
+            ? btn("pause-one", "Pause", ix)
+            : f.state === "Failed"
+              ? btn("one", "Retry", ix)
+              : btn("resume-one", "Resume", ix)) +
+        "</div>"
+      );
+    })
+    .join("");
+  const controls = live
+    ? btn("pause", "Pause transfer")
+    : paused
+      ? btn("resume", "Resume transfer")
+      : btn("view-failed", "Show failed");
+  const checkpoint = j.nodes.filter((f) => f.check);
+  const parts = checkpoint.reduce((n, f) => n + savedBytes(f), 0);
+  const help = checkpoint.length
+    ? '<div class="storage">' +
+      size(parts) +
+      " checkpointed · Keep Parcel-parts folders until complete. Allow up to twice the file size on disk.</div>"
+    : "";
+  const warning = pending.find((f) => !show.includes(f));
+  const notice = warning
+    ? '<div class="notice row">Google cannot scan ' +
+      escape(warning.name || "this file") +
+      ". " +
+      btn("review", "Review warning", j.nodes.indexOf(warning)) +
+      "</div>"
+    : "";
+  updatePanel(
+    panel,
+    '<div data-id="' +
+      j.uid +
+      '"><div class="screen"><div class="row heading"><div><div class="phase">' +
+      escape(phase) +
+      " &nbsp;·&nbsp; " +
+      s.activeFiles.length +
+      " active &nbsp;·&nbsp; " +
+      s.waiting +
+      " waiting" +
+      (s.failed ? " &nbsp;·&nbsp; " + s.failed + " failed" : "") +
+      "</div><h2>" +
+      escape(
+        root.local ||
+          root.name ||
+          (root.folder ? "Drive folder" : "Drive file"),
+      ) +
+      "</h2></div>" +
+      controls +
+      '</div><div class="meter"><progress aria-label="Transfer progress" max="1" ' +
+      (scanning ? "" : 'value="' + s.frac + '"') +
+      "></progress><strong>" +
+      (scanning ? "…" : s.pct + "%") +
+      '</strong></div><div class="metrics">' +
+      stats
+        .map(([k, v]) => "<div><span>" + k + "</span><b>" + v + "</b></div>")
+        .join("") +
+      "</div></div>" +
+      current +
+      notice +
+      help +
+      "</div>",
+  );
+}
+$("#monitor").onclick = (e) => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  if (b.dataset.action === "view-failed") {
+    const id = b.closest("[data-id]").dataset.id;
+    $("nav button").click();
+    expanded = id;
+    fileFilters.set(id, "failed");
+    render();
+    document
+      .querySelector('#jobs article[data-id="' + id + '"]')
+      ?.scrollIntoView({ block: "start" });
+  } else $("#jobs").onclick({ target: b });
+};
 function render() {
   dirty = false;
   $("#count").textContent = jobs.length;
@@ -1138,7 +1298,7 @@ function render() {
   const sel = $("#concurrency");
   if (sel) sel.value = String(maxParallel);
   updateLiveStatus();
-
+  monitor();
   const searchFocused = document.activeElement?.matches(".file-search");
   if (searchFocused && expanded) {
     const art = $('#jobs article[data-id="' + expanded + '"]');
@@ -1164,7 +1324,6 @@ function render() {
       }
     }
   }
-
   const scroll = $(".detail")?.scrollTop || 0;
   const html = jobs
     .map((j) => {
@@ -1206,9 +1365,10 @@ function render() {
       if (s.pausedFiles) metaBits.push(s.pausedFiles + " paused");
       if (s.failed) metaBits.push(s.failed + " failed");
       metaBits.push(j.dir.name || "Selected folder");
-
       return (
-        '<article data-id="' +
+        '<article class="' +
+        (j === active ? "current" : "") +
+        '" data-id="' +
         j.uid +
         '"><div class="row"><strong>' +
         escape(
@@ -1279,12 +1439,11 @@ function render() {
       "<strong>" +
       (tab ? "No matching transfers" : "No transfers yet") +
       "</strong><p>File progress, pause/resume, and retries will appear here.</p></div>";
-  if ($("#jobs").innerHTML !== markup) {
-    $("#jobs").innerHTML = markup;
+  if ($("#jobs").rendered !== markup) {
+    updatePanel($("#jobs"), markup);
     if ($(".detail")) $(".detail").scrollTop = scroll;
   }
 }
-
 async function pick() {
   destination = await window.showDirectoryPicker({
     mode: "readwrite",
@@ -1309,7 +1468,6 @@ $("#concurrency").onchange = (e) => {
     toast("Parallel downloads set to " + val + " (applies to next start)");
   }
 };
-
 $("form").onsubmit = async (e) => {
   e.preventDefault();
   warn("");
@@ -1350,7 +1508,6 @@ $("form").onsubmit = async (e) => {
     report(e);
   }
 };
-
 $("#jobs").oninput = (e) => {
   if (!e.target.matches(".file-search")) return;
   const art = e.target.closest("article");
@@ -1362,13 +1519,69 @@ $("#jobs").oninput = (e) => {
   const list = art.querySelector(".detail");
   if (list) list.innerHTML = renderFileList(j, busy, paused);
 };
-
 $("#jobs").onclick = async (e) => {
   const action = e.target.dataset.action;
   if (!action) return;
-  const j = jobs.find((x) => x.uid === e.target.closest("article")?.dataset.id);
+  const j = jobs.find(
+    (x) => x.uid === e.target.closest("[data-id]")?.dataset.id,
+  );
   if (!j) return;
-
+  if (action === "review") {
+    const f = j.nodes[Number(e.target.dataset.index)],
+      form = reviews.get(f);
+    if (!form) return;
+    const dlg = $("#review");
+    $("#review-file").textContent = form.label || f.name || f.id;
+    $("#trust").checked = false;
+    $("#approve").disabled = true;
+    $("#trust").onchange = () =>
+      ($("#approve").disabled = !$("#trust").checked);
+    $("#cancel-review").onclick = () => dlg.close();
+    $("#approve").onclick = async () => {
+      if (!$("#trust").checked || !dlg.open || reviews.get(f) !== form) return;
+      dlg.close();
+      try {
+        if (
+          (await j.dir.requestPermission({ mode: "readwrite" })) !== "granted"
+        )
+          return warn("Allow access to the destination folder.");
+        approvals.set(f, form);
+        reviews.delete(f);
+        f.error = "";
+        f.state = "Waiting";
+        f.userPaused = false;
+        if (active !== j) j.state = "Queued";
+        await store(j);
+        next();
+      } catch (err) {
+        report(err);
+      }
+    };
+    dlg.showModal();
+    return;
+  }
+  if (action === "restart") {
+    const f = j.nodes[Number(e.target.dataset.index)];
+    if (
+      !f.check ||
+      active === j ||
+      !confirm(
+        "Discard only this file’s temporary parts and download it from the beginning?",
+      )
+    )
+      return;
+    if ((await j.dir.requestPermission({ mode: "readwrite" })) !== "granted")
+      return warn("Allow folder access first.");
+    f.bytes = 0;
+    f.state = "Waiting";
+    f.error = "";
+    f.userPaused = false;
+    await discardParts(j, f);
+    j.state = "Queued";
+    await store(j);
+    next();
+    return;
+  }
   if (action === "details") {
     expanded = expanded === j.uid ? null : j.uid;
     return render();
@@ -1418,6 +1631,19 @@ $("#jobs").onclick = async (e) => {
         mode: "readwrite",
         id: "parcel",
       });
+      if (!(await j.dir.isSameEntry(nextDir)) && j.nodes.some((f) => f.check)) {
+        if (
+          !confirm(
+            "Temporary parts remain in the old destination. Restart unfinished files in the new folder?",
+          )
+        )
+          return;
+        for (const f of j.nodes)
+          if (f.check) {
+            delete f.check;
+            f.bytes = 0;
+          }
+      }
       j.dir = nextDir;
       j.missingDir = false;
       j.error = "";
@@ -1442,7 +1668,9 @@ $("#jobs").onclick = async (e) => {
   if (action === "remove") {
     if (active === j || j.state === "Queued") return;
     if (
-      confirm("Remove this transfer from history? Saved files stay on disk.")
+      confirm(
+        "Remove this transfer from history? Saved files and any Parcel-parts folders stay on disk.",
+      )
     ) {
       jobs = jobs.filter((x) => x.uid !== j.uid);
       if (expanded === j.uid) expanded = null;
@@ -1468,6 +1696,8 @@ $("#jobs").onclick = async (e) => {
     const fc = fileControllers.get(f);
     if (fc) {
       fc.abort();
+    } else if (f.state === "Saving" && active === j) {
+      controller.abort();
     } else if (f.state === "Waiting") {
       f.state = "Paused";
       await store(j);
@@ -1500,7 +1730,6 @@ $("#jobs").onclick = async (e) => {
     }
     return;
   }
-
   try {
     if ((await j.dir.requestPermission({ mode: "readwrite" })) !== "granted")
       return warn("Allow folder access to continue.");
@@ -1536,7 +1765,6 @@ $("#jobs").onclick = async (e) => {
     report(e);
   }
 };
-
 $("#paste").onclick = async () => {
   try {
     input.value = await navigator.clipboard.readText();
@@ -1548,7 +1776,9 @@ $("#paste").onclick = async () => {
 $("#clear").onclick = async () => {
   if (
     !active &&
-    confirm("Remove transfer history? Your files will stay on disk.")
+    confirm(
+      "Remove transfer history? Files and any Parcel-parts folders stay on disk.",
+    )
   ) {
     jobs = [];
     expanded = null;
@@ -1568,7 +1798,7 @@ document.querySelectorAll("nav button").forEach(
     }),
 );
 setInterval(() => {
-  if ((dirty || active) && !$("#jobs button:active")) render();
+  if ((dirty || active) && !$("button:active")) render();
 }, 350);
 render();
 restore();

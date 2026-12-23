@@ -5,8 +5,9 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <title>Parcel · Drive downloads</title>
-    <link rel="stylesheet" href="/style.css?v=4" />
-    <script defer src="/app.js?v=6"></script>
+    <link rel="stylesheet" href="/style.css?v=7" />
+    <script defer src="/checkpoint.js?v=7"></script>
+    <script defer src="/app.js?v=7"></script>
   </head>
   <body>
     <header>
@@ -78,8 +79,8 @@
           </g>
         </svg>
         <div class="composer">
-          <h1>New download</h1>
-          <p>Save public Drive files and folders directly to your device.</p>
+          <h1>Download from Drive</h1>
+          <p>Paste a public link. Keep every folder in place.</p>
           <form>
             <div class="inputbox">
               <i data-icon="link"></i
@@ -117,6 +118,7 @@
         Direct folder saving requires desktop Chrome or Edge. Open this site in
         a regular browser tab and allow folder access.
       </p>
+      <section id="monitor" hidden aria-label="Current transfer"></section>
       <section class="queue">
         <div class="row">
           <h2>Transfers</h2>
@@ -152,12 +154,16 @@
         created when Google exposes them.
       </p>
       <p>
-        Pause stops the whole transfer or an individual file. Resume restarts
-        unfinished files and skips saved files. Failed files retry automatically
-        up to three times, and you can retry manually anytime. If a file still
-        fails, click <strong>Open in new tab</strong> (or copy all failed links)
-        to review Google's response. If Google cannot scan a file, only proceed
-        if you trust its source. After downloading it, choose
+        Pause stops the whole transfer or an individual file. Resume skips saved
+        files. Ranged videos with stable version information save progress in
+        Parcel-parts folders. Pause commits complete ranges. A reload may repeat
+        up to 128 MiB per file. Other interrupted files start again. Keep
+        temporary folders in place and reserve twice the file size for assembly.
+        Parts are removed after successful assembly. Failed files retry
+        automatically up to three times, and you can retry manually anytime. If
+        a file still fails, click <strong>Open in new tab</strong> (or copy all
+        failed links) to review Google's response. If Google cannot scan a file,
+        only proceed if you trust its source. After downloading it, choose
         <strong>Import original</strong> on the failed row and select the
         complete file from Downloads. Parcel copies it locally to the matching
         folder without uploading it. The original remains in Downloads. The name
@@ -173,6 +179,29 @@
         History and folder references stay in this browser. Clear history
         removes records, leaving saved files on disk.
       </p>
+    </dialog>
+    <dialog id="review" aria-labelledby="review-heading">
+      <h2 id="review-heading">Google Drive virus scan warning</h2>
+      <p id="review-file"></p>
+      <p>
+        This file is too large for Google to scan for viruses. It could contain
+        harmful software. Only download it if you trust the sender and expected
+        this file.
+      </p>
+      <label class="trust"
+        ><input type="checkbox" id="trust" /> I trust the source and accept the
+        risk for this file.</label
+      >
+      <p>
+        Parcel will submit Google’s download form for this file only. You may
+        need to confirm again after a reload or if Google expires the form.
+      </p>
+      <div class="row">
+        <button id="cancel-review" autofocus>Cancel</button
+        ><button class="primary push" id="approve" disabled>
+          Download anyway
+        </button>
+      </div>
     </dialog>
     <div id="toast" hidden role="alert"></div>
   </body>

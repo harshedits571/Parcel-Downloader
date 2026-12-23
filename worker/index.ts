@@ -96,8 +96,7 @@ const formats = new Map([
   ["presentation", "pptx"],
   ["drawings", "pdf"],
 ]);
-
-async function explainPage(res: Response) {
+async function explainPage(res: Response, id: string, type: string) {
   const reader = res.body?.getReader();
   let sample = "";
   try {
@@ -110,6 +109,50 @@ async function explainPage(res: Response) {
     await reader?.cancel().catch(() => {});
   }
   const text = sample.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ");
+  // Only offer Google's own GET form for the size warning. Never infer
+  // confirmation values, send cookies or follow arbitrary form actions.
+  const fields: Record<string, string> = Object.create(null);
+  const form = sample.match(
+    /<form id="download-form" action="https:\/\/drive\.usercontent\.google\.com\/download" method="get">([\s\S]*?)<\/form>/i,
+  );
+  if (
+    form &&
+    !type &&
+    res.status === 200 &&
+    /virus scan warning/i.test(text) &&
+    /too large for google to scan for viruses/i.test(text) &&
+    !/malware|infected|abusive|quota|dangerous/i.test(text)
+  ) {
+    for (const m of form[1].matchAll(
+      /<input type="hidden" name="([a-z]+)" value="([^"]*)"/gi,
+    ))
+      fields[m[1]] = decode(m[2]);
+    const label = decode(
+      text
+        .split(/scan this file for viruses\./i)
+        .pop()
+        ?.split(/is too large/i)[0]
+        ?.trim() || "",
+    ).slice(-350);
+    if (
+      fields.id === id &&
+      fields.export === "download" &&
+      valid.test(fields.confirm || "") &&
+      valid.test(fields.uuid || "") &&
+      Object.keys(fields).every((k) =>
+        ["id", "export", "confirm", "uuid", "resourcekey"].includes(k),
+      )
+    ) {
+      return Response.json(
+        {
+          error:
+            "Google cannot scan this file for viruses. Review it before downloading.",
+          review: { id, label, confirm: fields.confirm, uuid: fields.uuid },
+        },
+        { status: 409, headers },
+      );
+    }
+  }
   if (
     /virus scan warning|too large for google to scan|can.t scan this file for viruses/i.test(
       text,
@@ -134,6 +177,7 @@ async function media(
   type: string,
   offset: number | null,
   limit: number,
+  approval?: { id: string; confirm: string; uuid: string },
 ) {
   const ext = formats.get(type);
   let url = new URL(
@@ -150,6 +194,17 @@ async function media(
           id,
   );
   if (key) url.searchParams.set("resourcekey", key);
+  if (approval) {
+    if (
+      type ||
+      approval.id !== id ||
+      !valid.test(approval.confirm || "") ||
+      !valid.test(approval.uuid || "")
+    )
+      return fail("Invalid Google confirmation.", 400);
+    url.searchParams.set("confirm", approval.confirm);
+    url.searchParams.set("uuid", approval.uuid);
+  }
   for (let i = 0; i < 4; i++) {
     const abort = new AbortController(),
       timer = setTimeout(() => abort.abort(), 30000);
@@ -181,7 +236,6 @@ async function media(
     const h = res.headers,
       cd = h.get("content-disposition") || "",
       mime = h.get("content-type") || "";
-
     if (res.status === 429 || res.status >= 500) {
       await res.body?.cancel();
       return fail(
@@ -193,13 +247,19 @@ async function media(
         503,
       );
     }
+    if (
+      res.status === 416 &&
+      offset === 0 &&
+      h.get("content-range") === "bytes */0"
+    )
+      return media(id, key, type, null, limit, approval);
     if (res.status === 404 || res.status === 410) {
       await res.body?.cancel();
       return fail(
         "Google could not find a publicly available file at this link.",
       );
     }
-    if (/html/i.test(mime)) return explainPage(res);
+    if (/html/i.test(mime)) return explainPage(res, id, type);
     if (res.status === 401 || res.status === 403) {
       await res.body?.cancel();
       return fail(
@@ -261,7 +321,6 @@ async function media(
     });
     const len = h.get("content-length");
     if (len && !h.has("content-encoding")) out.set("X-Parcel-Length", len);
-
     if (res.status === 206 && match) {
       out.set("X-Parcel-Range", match.slice(1).join("/"));
       out.set("X-Parcel-Length", match[3]);
@@ -300,6 +359,7 @@ export default {
         id,
         key = "",
         type = "",
+        approval,
         offset = null,
         limit = 4194304,
       } = (await req.json()) as any;
@@ -319,7 +379,7 @@ export default {
         return fail("Invalid Drive link", 400);
       return await (url.pathname === "/listing"
         ? listing(id, key)
-        : media(id, key, type, offset, limit));
+        : media(id, key, type, offset, limit, approval));
     } catch {
       return fail("Drive connection interrupted. Retry later.", 503);
     }
