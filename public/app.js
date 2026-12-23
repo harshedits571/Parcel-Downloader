@@ -134,39 +134,115 @@ async function request(f, signal) {
     throw Error("Unexpected response. No file saved.");
   return r;
 }
+
+// Plan siblings in Drive order. A disallowed child must never fail its parent.
 const clean = (name) => {
   let s =
-    name
+    String(name)
+      .toWellFormed()
       .normalize("NFC")
-      .replace(/[<>:"/\\|?*\x00-\x1f]/g, "_")
-      .replace(/[ .]+$/, "") || "_";
-  if (/^(con|aux|prn|nul|com\d|lpt\d)(\.|$)/i.test(s)) s = "_" + s;
-  if (s.length > 200)
-    s = s.slice(0, 175).toWellFormed() + s.slice(-24).toWellFormed();
+      .replace(/[<>:"/\\|?*\x00-\x1f\x7f-\x9f]/g, "_")
+      .replace(/[\u200b\u202a-\u202e\u2066-\u2069\ufeff]/g, "")
+      .trim()
+      .replace(/[.\s]+$/u, "") || "_";
+  if (
+    /^(con|aux|prn|nul|clock\$|conin\$|conout\$|com[0-9¹²³]|lpt[0-9¹²³])\s*(\.|$)/i.test(
+      s,
+    )
+  )
+    s = "_" + s;
+  const encoder = new TextEncoder();
+  if (encoder.encode(s).length > 220) {
+    const tail = Array.from(s).slice(-20).join("");
+    let head = "";
+    for (const c of s) {
+      if (encoder.encode(head + c + tail).length > 218) break;
+      head += c;
+    }
+    s = head + "_" + tail;
+  }
   return s;
 };
-async function exists(dir, name) {
-  try {
-    await dir.getFileHandle(name);
-    return true;
-  } catch (e) {
-    if (e.name === "TypeMismatchError") return true;
-    if (e.name === "NotFoundError") return false;
-    throw e;
-  }
-}
-async function reserve(dir, node, used = new Set()) {
-  const base = clean(node.name),
-    pos = node.folder ? -1 : base.lastIndexOf(".");
+const rejected = (e) =>
+  e.name === "InvalidCharacterError" ||
+  e.name === "SyntaxError" ||
+  /name is not allowed|invalid (file|directory|entry) name|not a valid (file|directory|entry) name/i.test(
+    e.message,
+  );
+function plan(f, names, base = clean(f.name)) {
+  const pos = f.folder ? -1 : base.lastIndexOf(".");
   let name = base,
     n = 1;
-  while (used.has(name.toUpperCase()) || (await exists(dir, name))) {
+  while (names.has(name.toUpperCase())) {
     const suffix = " (" + ++n + ")";
     name =
       pos > 0 ? base.slice(0, pos) + suffix + base.slice(pos) : base + suffix;
   }
-  used.add(name.toUpperCase());
-  node.local = name;
+  names.add(name.toUpperCase());
+  f.local = name;
+}
+function siblings(j, f) {
+  const path = f.path.join("/");
+  return new Set(
+    j.nodes
+      .filter((x) => x !== f && x.local && x.path.join("/") === path)
+      .map((x) => x.local.toUpperCase()),
+  );
+}
+async function occupied(dir, f) {
+  try {
+    if (f.folder) await dir.getDirectoryHandle(f.local);
+    else await dir.getFileHandle(f.local);
+    return true;
+  } catch (e) {
+    if (e.name === "NotFoundError") return false;
+    if (e.name === "TypeMismatchError") return true;
+    throw e;
+  }
+}
+async function allocate(j, dir, f) {
+  const names = siblings(j, f);
+  // Previous versions created the folder before probing children. Reopen that
+  // folder on retry. Files always get a free name, including on old jobs.
+  const reuse = f.folder && f.local && !f.planned && clean(f.local) === f.local;
+  let base = clean(f.name);
+  if (f.local && clean(f.local) === f.local) base = f.local;
+  let fallback = false;
+  for (;;) {
+    plan(f, names, base);
+    try {
+      if (reuse && !fallback) {
+        try {
+          return await dir.getDirectoryHandle(f.local, { create: true });
+        } catch (e) {
+          if (e.name !== "TypeMismatchError") throw e;
+        }
+      }
+      if (await occupied(dir, f)) continue;
+      if (f.folder) {
+        const d = await dir.getDirectoryHandle(f.local, { create: true });
+        f.planned = false;
+        return d;
+      }
+      return await dir.getFileHandle(f.local, { create: true });
+    } catch (e) {
+      if (!rejected(e)) throw e;
+      if (fallback)
+        throw Object.assign(
+          Error(
+            "Your browser rejected this " +
+              (f.folder ? "folder" : "file") +
+              " name. Other items can still be saved. Check the original name or file type in Drive.",
+          ),
+          { permanent: true },
+        );
+      // Keep the original extension so browser file-type restrictions still apply.
+      const pos = base.lastIndexOf(".");
+      const ext = !f.folder && pos >= 0 ? base.slice(pos) : "";
+      base = (f.folder ? "Folder_" : "File_") + f.id.slice(0, 12) + ext;
+      fallback = true;
+    }
+  }
 }
 async function parent(j, f) {
   let d = j.dir;
@@ -180,8 +256,7 @@ async function scanFolder(j, f, signal) {
   if (!title || !Array.isArray(links)) throw Error("Invalid folder response");
   const dir = await parent(j, f);
   if (!f.name) f.name = title;
-  if (!f.local) await reserve(dir, f);
-  const sub = await dir.getDirectoryHandle(f.local, { create: true });
+  await allocate(j, dir, f);
   const names = new Set(),
     children = [],
     ancestors = [...f.ancestors, f.id];
@@ -205,7 +280,8 @@ async function scanFolder(j, f, signal) {
     child.ancestors = ancestors;
     child.state = "Waiting";
     child.bytes = 0;
-    await reserve(sub, child, names);
+    plan(child, names);
+    child.planned = true;
     children.push(child);
   }
   if (overflow)
@@ -253,20 +329,7 @@ async function saveFile(j, f, signal) {
         permanent: true,
       });
     signal.throwIfAborted();
-    if (!f.local || (await exists(dir, f.local)))
-      await reserve(
-        dir,
-        f,
-        new Set(
-          j.nodes
-            .filter(
-              (x) =>
-                x !== f && x.local && x.path.join("/") === f.path.join("/"),
-            )
-            .map((x) => x.local.toUpperCase()),
-        ),
-      );
-    file = await dir.getFileHandle(f.local, { create: true });
+    file = await allocate(j, dir, f);
     if ((await file.getFile()).size)
       throw Error("Destination changed. Retry to save a separate copy.");
     writer = await file.createWritable({ mode: "exclusive" });
@@ -465,6 +528,9 @@ function render() {
                     (f.total != null ? " of " + size(f.total) : "")) +
                 '</small><small class="error">' +
                 escape(f.error) +
+                (f.local && f.name && f.name !== f.local
+                  ? "</small><small>Drive name · " + escape(f.name)
+                  : "") +
                 '</small></div><span class="tag ' +
                 (f.state === "Failed"
                   ? "failed"
@@ -511,7 +577,7 @@ function render() {
         files.length +
         " files · " +
         (j.nodes.length - files.length) +
-        " folders · " +
+        (j.nodes.length - files.length === 1 ? " folder · " : " folders · ") +
         size(total) +
         (failed ? " · " + failed + " failed" : "") +
         " · " +
