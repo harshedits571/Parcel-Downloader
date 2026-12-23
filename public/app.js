@@ -1085,7 +1085,9 @@ async function processNode(j, f, jobSignal) {
           f.state = e.needsApproval ? PENDING : "Failed";
           if (e instanceof DOMException && e.name === "NotFoundError") {
             f.error =
-              "Destination folder was moved, deleted, or is no longer accessible. Click Change folder to pick a new folder and retry.";
+              'Destination folder "' +
+              (j.dir?.name || "selected folder") +
+              '" was moved, deleted, or rejected this path. Click Change folder to pick a valid subfolder and retry.';
             j.missingDir = true;
           } else {
             f.error = e.message || "Download failed";
@@ -2729,7 +2731,8 @@ async function openPreview() {
         await request(f, abortCtrl.signal)
       ).json();
       if (!f.name) f.name = folderTitle || f.id;
-      if (!title) title = f.name;
+      f.local = clean(f.name);
+      if (!title) title = f.local;
       f.state = "Saved";
       if (overflow)
         warn("Listing may be truncated by Google. Compare count with Drive.");
@@ -2746,7 +2749,7 @@ async function openPreview() {
         child.name = link.name || child.id;
         if (child.ext && !child.name.toLowerCase().endsWith("." + child.ext))
           child.name += "." + child.ext;
-        child.path = [...f.path, f.name];
+        child.path = [...f.path, f.local];
         child.ancestors = ancestors;
         child.state = "Waiting";
         child.bytes = 0;
