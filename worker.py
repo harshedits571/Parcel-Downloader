@@ -68,6 +68,7 @@ def ff(inputs,mode,kind,rate):
 def run(d):
     link=canonical(d['link'])
     opts=dict(quiet=True,no_warnings=True,logger=Log(),proxy='',js_runtimes={'node':{}},cachedir=False,concurrent_fragment_downloads=8,retries=5,fragment_retries=5,extractor_retries=1,socket_timeout=18,skip_unavailable_fragments=False,hls_prefer_native=True,fixup='never',continuedl=True,playlistend=100,extract_flat='in_playlist',external_downloader={'default':'native'},noplaylist='/playlist?' not in link)
+    opts['source_address']='0.0.0.0'
     with Safe(opts) as y:
         x=y.extract_info(link,download=False)
         check(x)
@@ -132,6 +133,8 @@ if __name__=='__main__':
         reason='The service did not return a playable public stream.'
         for token,txt in [('429','Source rate limit reached. Try later.'),('403','Source denied access.'),('sign in','Source requires verification or sign-in.'),('login','Source requires login.'),('timed out','Source timed out. Check your connection and retry.'),('certificate','Source TLS verification failed.'),('drm','Protected media is unavailable.'),('region','Unavailable in this region.'),('unavailable','Media unavailable from this connection.')]:
             if token in msg:reason=txt;break
+        for token,txt in [('confirm you','Source requires visitor verification.'),('not a bot','Source requires visitor verification.'),('requested format','No usable formats returned by this connection.'),('not available','This content is unavailable on this connection.'),('no video formats','No public video formats returned.'),('unable to download','Could not retrieve the source page or player response.'),('restricted network','Source resolved to a restricted network.'),('network is unreachable','The source could not be reached.'),('nsig','Player signature verification failed.'),('challenge solving','Player could not be processed.'),('javascript runtime','JavaScript runtime unavailable.'),('premieres','This video has not premiered yet.'),('playback on other websites','External playback is disabled.')]:
+            if token in msg and reason.startswith('The service'):reason=txt;break
         if 'youtube' in msg and reason.startswith('The service'):reason='YouTube did not provide a playable format on this connection. Check availability or try the Windows app.'
         if 'instagram' in msg and reason.startswith('The service'):reason='Instagram did not return public media. This post may require login.'
         if 'tiktok' in msg and reason.startswith('The service'):reason='TikTok did not return a video. Check regional availability.'
