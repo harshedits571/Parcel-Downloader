@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+  <head><meta name="referrer" content="no-referrer">
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Parcel · Drive downloads</title>
+    <link rel="stylesheet" href="/style.css" />
+    <script defer src="/app.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="wrap row">
+        <div class="logo">
+          <svg width="36" height="38" viewBox="0 0 36 38">
+            <path fill="#6745ec" d="M1 10 18 1l17 9v18l-17 9-17-9z" />
+            <path
+              d="m1 10 17 9 17-9M18 19v18M10 5l17 9v7"
+              fill="none"
+              stroke="white"
+              stroke-width="2.5"
+            /></svg
+          >Parcel
+        </div>
+        <span class="divider"></span><span class="sub">Drive downloader</span
+        ><button id="help" class="flat push">How it works</button></div></header>
+    <main class="wrap">
+      <section class="hero">
+        <svg class="art" viewBox="0 0 340 260" fill="none" aria-hidden="true">
+          <g stroke="#9281cd" stroke-dasharray="4 5">
+            <ellipse
+              cx="175"
+              cy="146"
+              rx="158"
+              ry="59"
+              transform="rotate(-24 175 146)"
+            />
+            <path d="M43 72Q113 78 107 211" />
+          </g>
+          <g
+            stroke="#231d3a"
+            stroke-width="2.6"
+            stroke-linejoin="round"
+            stroke-linecap="round"
+          >
+            <path
+              fill="#c2adff"
+              stroke="none"
+              d="m77 191 150-45 93 45-144 55z"
+            />
+            <path
+              fill="#885cf8"
+              d="M63 90q-2-9 8-12l52-16q7-2 13 3l14 10 76-22q10-3 12 7l18 107-149 57-20-11z"
+            />
+            <path fill="#ffb387" d="m98 92 96-59 36 9 32 98-120 54z" />
+            <path fill="white" d="m139 60 83-24 30 18 15 105-109 28z" />
+            <path fill="#ddd3ff" d="m222 36 5 26 25-8z" />
+            <path d="m160 79 50-14m-46 29 71-20m-68 35 61-17" />
+            <path fill="#231d3a" d="m88 124 18 100 157-54 26-96-165 50z" />
+            <path
+              fill="#ab90ff"
+              d="m106 224 8-98q1-8 9-11l156-46q12-4 10 8l-13 88q-1 8-9 10z"
+            />
+            <path stroke="white" d="m126 124 150-45" />
+            <circle cx="236" cy="178" r="43" fill="#231d3a" />
+            <circle cx="240" cy="174" r="43" fill="#cbfb77" />
+            <path
+              d="M240 150v36m-15-15 15 15 15-15m-32 25h34"
+              stroke-width="5"
+            />
+            <path
+              fill="#fff"
+              d="M56 41q2 16 14 17-12 2-14 17-2-15-14-17 12-1 14-17zm237-15q1 10 10 12-9 1-10 12-1-11-10-12 9-2 10-12z"
+            />
+            <path d="M53 178v14m-7-7h14m243-56v12m-6-6h12" />
+          </g>
+        </svg>
+        <div class="composer">
+          <h1>New download</h1>
+          <p>Download public Drive files individually. No ZIPs.</p>
+          <form>
+            <div class="inputbox">
+              <i data-icon="link"></i
+              ><input
+                aria-label="Google Drive link"
+                placeholder="Paste a public file or folder link"
+                autocomplete="off"
+              /><button type="button" class="flat" id="paste">Paste</button>
+            </div>
+            <button class="primary" id="start">
+              <i data-icon="down"></i>Download
+            </button>
+          </form>
+          <div id="alert" role="alert"></div><div class="row scopes">Public links only &nbsp; · &nbsp; No account required</div></div></section><div class="destination row"><i data-icon="folder"></i> Browser downloads <button class="flat" id="clear">Clear history</button></div><section class="queue">
+        <div class="row">
+          <h2>Transfers</h2>
+          <span id="count">0</span><span class="push" id="status"></span>
+        </div>
+        <nav class="row">
+          <button class="selected">All</button><button>Folders</button
+          ><button>Ready</button><button>Requested</button>
+        </nav>
+        <div id="jobs"></div>
+      </section>
+      <footer class="row">
+        <span class="dot"></span>History on this device<span class="push">Parcel for web</span></footer>
+    </main>
+    <dialog><div class="row"><h2>How it works</h2><button id="close" class="flat push">Close</button></div><p>Paste a public file link to start a download from Google. Allow new tabs if requested. Google may require confirmation or deny access.</p><p>Folder links go to Parcel’s public listing service. It reads visible links from Google’s public folder view. Listings may be incomplete. If a folder is unavailable, open it in Drive and paste individual file links.</p><p>Pause or resume folder discovery here. Choose Download for each file. Your browser controls saving, pausing and resuming files. Folder paths are labels only.</p><p>Requested means sent to Google. Check your browser downloads to confirm completion. Clear history removes saved links from this browser.</p></dialog>
+    <div id="toast" hidden role="alert"></div>
+  </body>
+</html>
