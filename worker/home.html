@@ -16,9 +16,9 @@
     <meta property="og:type" content="website" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <title>Parcel · Drive downloads</title>
-    <link rel="stylesheet" href="/style.css?v=18" />
-    <script defer src="/checkpoint.js?v=18"></script>
-    <script defer src="/app.js?v=18"></script>
+    <link rel="stylesheet" href="/style.css?v=19" />
+    <script defer src="/checkpoint.js?v=19"></script>
+    <script defer src="/app.js?v=19"></script>
   </head>
   <body>
     <header>
@@ -59,6 +59,9 @@
             ></textarea>
             <button type="button" class="flat" id="paste">Paste</button>
           </div>
+          <button type="button" id="preview-btn" class="preview-btn" title="Scan folder and pick which files to download first">
+            Preview
+          </button>
           <button class="primary" id="start" type="submit">
             <i data-icon="down"></i>Download
           </button>
@@ -78,6 +81,27 @@
             <label class="inline-check" title="Skip files that already exist in your destination folder with the same name and size.">
               <input type="checkbox" id="skip-existing" autocomplete="off" />
               <span>Skip existing</span>
+            </label>
+            <label class="parallel" for="download-order">
+              Order
+              <select id="download-order" aria-label="Download order" title="Order in which waiting files are downloaded">
+                <option value="default" selected>Drive order</option>
+                <option value="name-asc">Name A–Z</option>
+                <option value="name-desc">Name Z–A</option>
+                <option value="size-asc">Smallest first</option>
+                <option value="size-desc">Largest first</option>
+              </select>
+            </label>
+            <label class="parallel" for="bandwidth-cap">
+              Limit
+              <select id="bandwidth-cap" aria-label="Bandwidth cap" title="Limit total download speed across all parallel files">
+                <option value="0" selected>Unlimited</option>
+                <option value="1048576">1 MB/s</option>
+                <option value="2097152">2 MB/s</option>
+                <option value="5242880">5 MB/s</option>
+                <option value="10485760">10 MB/s</option>
+                <option value="26214400">25 MB/s</option>
+              </select>
             </label>
             <label class="parallel" for="concurrency">
               Speed
@@ -303,6 +327,38 @@
         <button id="cancel-review" autofocus type="button">Cancel</button>
         <button class="primary push" id="approve" disabled type="button">
           Download anyway
+        </button>
+      </div>
+    </dialog>
+
+    <dialog id="preview-dialog" aria-labelledby="preview-heading">
+      <div class="row preview-head">
+        <div>
+          <h2 id="preview-heading">Preview &amp; select files</h2>
+          <span id="preview-summary" class="preview-summary"></span>
+        </div>
+        <button id="preview-close" class="flat push" type="button">Close</button>
+      </div>
+      <div class="preview-controls">
+        <div id="preview-types" class="chips"></div>
+        <input
+          type="search"
+          id="preview-search"
+          class="file-search"
+          placeholder="Search files..."
+          aria-label="Search preview files"
+        />
+      </div>
+      <div class="preview-select-bar">
+        <button type="button" id="preview-select-all">Select visible</button>
+        <button type="button" id="preview-select-none">Deselect visible</button>
+        <span class="push" id="preview-selected-count">0 selected</span>
+      </div>
+      <div id="preview-list" class="preview-list"></div>
+      <div class="row preview-foot">
+        <button type="button" id="preview-cancel">Cancel</button>
+        <button type="button" class="primary push" id="preview-download">
+          Download selected
         </button>
       </div>
     </dialog>

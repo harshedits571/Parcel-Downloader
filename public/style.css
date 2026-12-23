@@ -1533,3 +1533,169 @@ dialog p {
     align-items: flex-start;
   }
 }
+
+/* Preview button & modal + file type filter */
+.preview-btn {
+  height: 44px;
+  padding: 0 16px;
+  font-size: 14px;
+  font-weight: 500;
+  flex: none;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+}
+
+.preview-btn:hover:not(:disabled) {
+  background: var(--surface-subtle);
+}
+
+.file-type-filter {
+  padding: 5px 8px;
+  font-size: 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+}
+
+#preview-dialog {
+  width: min(760px, 95vw);
+  max-height: 88vh;
+  padding: 20px 24px;
+}
+
+#preview-dialog[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.preview-head {
+  align-items: flex-start;
+}
+
+.preview-head h2 {
+  margin: 0;
+  font-size: 18px;
+}
+
+.preview-summary {
+  display: block;
+  font-size: 12px;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+.preview-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border);
+}
+
+.preview-controls .file-search {
+  margin-left: auto;
+  max-width: 220px;
+}
+
+.preview-select-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.preview-select-bar button {
+  padding: 4px 10px;
+  font-size: 12px;
+}
+
+#preview-selected-count {
+  font-family: var(--mono);
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.preview-list {
+  flex: 1;
+  min-height: 160px;
+  max-height: 44vh;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+}
+
+.preview-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--border);
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.preview-row:last-child {
+  border-bottom: none;
+}
+
+.preview-row:hover {
+  background: var(--surface-subtle);
+}
+
+.preview-row input {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  accent-color: var(--accent);
+  cursor: pointer;
+  margin: 0;
+}
+
+.preview-row .preview-path {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--text);
+}
+
+.preview-row .preview-cat {
+  font-size: 11px;
+  font-family: var(--mono);
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  color: var(--text-secondary);
+  text-transform: uppercase;
+  flex: none;
+}
+
+.preview-foot {
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.preview-foot .primary {
+  height: 40px;
+  padding: 0 18px;
+}
+
+@media (max-width: 600px) {
+  .preview-controls .file-search {
+    margin-left: 0;
+    max-width: none;
+    width: 100%;
+  }
+  .preview-btn {
+    height: 44px;
+    width: 100%;
+  }
+}

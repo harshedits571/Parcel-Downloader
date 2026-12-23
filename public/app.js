@@ -78,13 +78,73 @@ let jobs = [],
   toastTimer = null,
   maxParallel = 3,
   skipExisting = false,
-  notifyEnabled = false;
+  notifyEnabled = false,
+  downloadOrder = "default",
+  bandwidthCap = 0; // bytes/sec, 0 = unlimited
 try {
   const saved = Number(localStorage.getItem("parcel-concurrency"));
   if ([1, 2, 3, 5].includes(saved)) maxParallel = saved;
   skipExisting = localStorage.getItem("parcel-skip-existing") === "1";
   notifyEnabled = localStorage.getItem("parcel-notify") === "1";
+  const savedOrder = localStorage.getItem("parcel-order");
+  if (
+    ["default", "name-asc", "name-desc", "size-asc", "size-desc"].includes(
+      savedOrder,
+    )
+  )
+    downloadOrder = savedOrder;
+  const savedCap = Number(localStorage.getItem("parcel-bw-cap"));
+  if (Number.isFinite(savedCap) && savedCap >= 0) bandwidthCap = savedCap;
 } catch {}
+
+// Shared token-bucket bandwidth limiter across all parallel streams
+let bwTokens = 0;
+let bwLastTime = performance.now();
+async function throttleBytes(bytes, signal) {
+  if (!bandwidthCap || bytes <= 0) return;
+  const now = performance.now();
+  const elapsed = (now - bwLastTime) / 1000;
+  bwLastTime = now;
+  const maxBurst = Math.max(bandwidthCap, 262144);
+  bwTokens = Math.min(maxBurst, bwTokens + elapsed * bandwidthCap);
+  bwTokens -= bytes;
+  if (bwTokens < 0) {
+    const waitMs = Math.min(5000, (-bwTokens / bandwidthCap) * 1000);
+    if (waitMs >= 10) await sleep(waitMs, signal);
+  }
+}
+
+const fileTypeFilters = new Map();
+const CATEGORY_LABELS = {
+  all: "All types",
+  video: "Videos",
+  image: "Images",
+  audio: "Audio",
+  doc: "Docs & PDFs",
+  archive: "Archives",
+  other: "Other",
+};
+function fileCategory(f) {
+  if (!f || f.folder) return "other";
+  if (["document", "spreadsheets", "presentation", "drawings"].includes(f.type))
+    return "doc";
+  const name = (f.local || f.name || "").toLowerCase();
+  if (/\.(mp4|mov|m4v|mkv|webm|avi|mxf|mts|m2ts|wmv|flv)$/.test(name))
+    return "video";
+  if (
+    /\.(jpg|jpeg|png|webp|gif|heic|heif|raw|cr2|nef|arw|dng|tif|tiff|bmp|svg)$/.test(
+      name,
+    )
+  )
+    return "image";
+  if (/\.(mp3|wav|flac|m4a|aac|ogg|opus|aiff)$/.test(name)) return "audio";
+  if (
+    /\.(pdf|doc|docx|xls|xlsx|ppt|pptx|csv|txt|md|rtf|odt|ods|odp)$/.test(name)
+  )
+    return "doc";
+  if (/\.(zip|rar|7z|tar|gz|bz2|xz|iso)$/.test(name)) return "archive";
+  return "other";
+}
 const cooldownControllers = new Map();
 const fileLimits = new Map();
 const FILE_PAGE_SIZE = 100;
@@ -826,6 +886,7 @@ async function saveFile(j, f, signal, original = null) {
     };
     const write = async (chunk) => {
       signal.throwIfAborted();
+      if (!original) await throttleBytes(chunk.length, signal);
       written += chunk.length;
       if (!assembling) {
         f.bytes = written;
@@ -1137,10 +1198,29 @@ async function run(j) {
       }
       j.state = "Saving";
       dirty = true;
-      const pickNext = () =>
-        j.nodes.find(
+      const pickNext = () => {
+        const candidates = j.nodes.filter(
           (f) => !f.folder && f.state === "Waiting" && !inFlight.has(f),
         );
+        if (!candidates.length || downloadOrder === "default")
+          return candidates[0];
+        candidates.sort((a, b) => {
+          if (downloadOrder === "name-asc" || downloadOrder === "name-desc") {
+            const na = (a.local || a.name || a.id).toLowerCase();
+            const nb = (b.local || b.name || b.id).toLowerCase();
+            return downloadOrder === "name-asc"
+              ? na.localeCompare(nb)
+              : nb.localeCompare(na);
+          }
+          const sa = a.total ?? (a.bytes > 0 ? a.bytes : null);
+          const sb = b.total ?? (b.bytes > 0 ? b.bytes : null);
+          if (sa === null && sb === null) return 0;
+          if (sa === null) return 1;
+          if (sb === null) return -1;
+          return downloadOrder === "size-asc" ? sa - sb : sb - sa;
+        });
+        return candidates[0];
+      };
       // Keep available slots usable when warnings are approved while another
       // file is still downloading. Finish only after all active writes settle.
       const slots = Math.max(1, Math.min(5, maxParallel));
@@ -1285,6 +1365,7 @@ function jobProgressStats(j) {
 }
 function renderFileList(j, busy, jobPaused) {
   const filter = fileFilters.get(j.uid) || "all";
+  const typeFilter = fileTypeFilters.get(j.uid) || "all";
   const query = (fileQueries.get(j.uid) || "").trim().toLowerCase();
   const matches = j.nodes
     .map((f, i) => ({ f, i }))
@@ -1296,6 +1377,8 @@ function renderFileList(j, busy, jobPaused) {
       if (filter === "approval" && !awaiting(f)) return false;
       if (filter === "failed" && f.state !== "Failed") return false;
       if (filter === "saved" && f.state !== "Saved") return false;
+      if (typeFilter !== "all" && (f.folder || fileCategory(f) !== typeFilter))
+        return false;
       if (query) {
         const hay = [...f.path, f.local || "", f.name || "", f.id]
           .join(" / ")
@@ -1472,10 +1555,25 @@ function renderFileToolbar(j) {
         ")</button>",
     )
     .join("");
+  const typeFilter = fileTypeFilters.get(j.uid) || "all";
+  const typeOptions = Object.entries(CATEGORY_LABELS)
+    .map(
+      ([k, label]) =>
+        '<option value="' +
+        k +
+        '"' +
+        (typeFilter === k ? " selected" : "") +
+        ">" +
+        label +
+        "</option>",
+    )
+    .join("");
   return (
     '<div class="file-toolbar"><div class="chips">' +
     chips +
-    '</div><input type="search" class="file-search" placeholder="Filter files..." aria-label="Filter files" value="' +
+    '</div><select class="file-type-filter" aria-label="Filter by file type">' +
+    typeOptions +
+    '</select><input type="search" class="file-search" placeholder="Filter files..." aria-label="Filter files" value="' +
     attr(query) +
     '" /></div>'
   );
@@ -1716,6 +1814,10 @@ function render() {
   $("#clear").disabled = !!active || !jobs.length;
   const sel = $("#concurrency");
   if (sel) sel.value = String(maxParallel);
+  const orderEl = $("#download-order");
+  if (orderEl) orderEl.value = downloadOrder;
+  const capEl = $("#bandwidth-cap");
+  if (capEl) capEl.value = String(bandwidthCap);
   const skipEl = $("#skip-existing");
   if (skipEl) skipEl.checked = skipExisting;
   const notifyEl = $("#notify-toggle");
@@ -2447,6 +2549,299 @@ input.addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey) {
     e.preventDefault();
     $("form").requestSubmit();
+  }
+});
+
+$("#download-order")?.addEventListener("change", (e) => {
+  const val = e.target.value;
+  if (
+    ["default", "name-asc", "name-desc", "size-asc", "size-desc"].includes(val)
+  ) {
+    downloadOrder = val;
+    try {
+      localStorage.setItem("parcel-order", val);
+    } catch {}
+    toast("Order set to " + e.target.options[e.target.selectedIndex].text);
+  }
+});
+
+$("#bandwidth-cap")?.addEventListener("change", (e) => {
+  const val = Number(e.target.value);
+  if (Number.isFinite(val) && val >= 0) {
+    bandwidthCap = val;
+    bwTokens = 0;
+    bwLastTime = performance.now();
+    try {
+      localStorage.setItem("parcel-bw-cap", String(val));
+    } catch {}
+    toast(
+      val === 0
+        ? "Bandwidth limit removed"
+        : "Bandwidth limited to " + size(val) + "/s",
+    );
+  }
+});
+
+$("#jobs").addEventListener("change", (e) => {
+  if (!e.target.matches(".file-type-filter")) return;
+  const art = e.target.closest("article");
+  const j = jobs.find((x) => x.uid === art?.dataset.id);
+  if (!j) return;
+  fileTypeFilters.set(j.uid, e.target.value || "all");
+  const busy = active === j || j.state === "Queued";
+  const paused = j.state === "Paused";
+  const list = art.querySelector(".detail");
+  if (list) list.innerHTML = renderFileList(j, busy, paused);
+});
+
+// Preview & Select Before Downloading
+let previewState = null; // { title, root, nodes: [{ ...node, selected }], typeFilter, query }
+const previewDlg = $("#preview-dialog");
+
+function previewMatches() {
+  if (!previewState) return [];
+  const tf = previewState.typeFilter;
+  const q = previewState.query.trim().toLowerCase();
+  return previewState.nodes.filter((f) => {
+    if (f.folder) return false;
+    if (tf !== "all" && fileCategory(f) !== tf) return false;
+    if (q) {
+      const hay = [...f.path, f.name || f.id].join(" / ").toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+}
+
+function renderPreview() {
+  if (!previewState) return;
+  const allFiles = previewState.nodes.filter((f) => !f.folder);
+  const selectedCount = allFiles.filter((f) => f.selected).length;
+  const visible = previewMatches();
+  $("#preview-summary").textContent =
+    (previewState.title || "Drive folder") +
+    " · " +
+    allFiles.length +
+    " file" +
+    (allFiles.length === 1 ? "" : "s");
+  $("#preview-selected-count").textContent =
+    selectedCount + " of " + allFiles.length + " selected";
+  const dlBtn = $("#preview-download");
+  if (dlBtn) {
+    dlBtn.textContent = "Download selected (" + selectedCount + ")";
+    dlBtn.disabled = selectedCount === 0 || !supported;
+  }
+
+  const counts = { all: allFiles.length };
+  for (const f of allFiles) {
+    const c = fileCategory(f);
+    counts[c] = (counts[c] || 0) + 1;
+  }
+  $("#preview-types").innerHTML = Object.entries(CATEGORY_LABELS)
+    .filter(([k]) => k === "all" || counts[k] > 0)
+    .map(
+      ([k, label]) =>
+        '<button type="button" class="chip' +
+        (previewState.typeFilter === k ? " selected" : "") +
+        '" data-ptype="' +
+        k +
+        '">' +
+        label +
+        " (" +
+        (counts[k] || 0) +
+        ")</button>",
+    )
+    .join("");
+
+  if (!visible.length) {
+    $("#preview-list").innerHTML =
+      '<div class="file-empty">No files match this filter.</div>';
+    return;
+  }
+  $("#preview-list").innerHTML = visible
+    .slice(0, 500)
+    .map((f) => {
+      const idx = previewState.nodes.indexOf(f);
+      const cat = fileCategory(f);
+      return (
+        '<label class="preview-row"><input type="checkbox" data-pidx="' +
+        idx +
+        '"' +
+        (f.selected ? " checked" : "") +
+        ' /><span class="preview-path">' +
+        escape([...f.path, f.name || f.id].join(" / ")) +
+        '</span><span class="preview-cat">' +
+        cat +
+        "</span></label>"
+      );
+    })
+    .join(
+      visible.length > 500
+        ? ""
+        : "",
+    ) +
+    (visible.length > 500
+      ? '<div class="file-empty">Showing first 500 of ' +
+        visible.length +
+        " matching files (all matching files are still selectable via Select visible).</div>"
+      : "");
+}
+
+async function openPreview() {
+  warn("");
+  const rawLinks = input.value
+    .split(/[\s,]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (!rawLinks.length)
+    return warn("Paste a public Google Drive file or folder link to preview.");
+  const parsed = [];
+  for (const raw of rawLinks) {
+    try {
+      parsed.push(parse(raw));
+    } catch {}
+  }
+  if (!parsed.length)
+    return warn("Paste a public Google Drive file or folder link to preview.");
+
+  const btnEl = $("#preview-btn");
+  const prevLabel = btnEl.textContent;
+  btnEl.disabled = true;
+  btnEl.textContent = "Scanning...";
+  try {
+    const nodes = [];
+    let title = "";
+    const queue = parsed.map((f) => ({
+      ...f,
+      state: "Waiting",
+      path: [],
+      ancestors: [],
+      bytes: 0,
+      attempts: 0,
+      selected: true,
+    }));
+    const abortCtrl = new AbortController();
+    while (queue.length) {
+      const f = queue.shift();
+      nodes.push(f);
+      if (!f.folder) continue;
+      const { title: folderTitle, links, overflow } = await (
+        await request(f, abortCtrl.signal)
+      ).json();
+      if (!f.name) f.name = folderTitle || f.id;
+      if (!title) title = f.name;
+      f.state = "Saved";
+      if (overflow)
+        warn("Listing may be truncated by Google. Compare count with Drive.");
+      const ancestors = [...f.ancestors, f.id];
+      const names = new Set();
+      for (const link of links || []) {
+        let child;
+        try {
+          child = parse(link.href);
+        } catch {
+          continue;
+        }
+        if (ancestors.includes(child.id)) continue;
+        child.name = link.name || child.id;
+        if (child.ext && !child.name.toLowerCase().endsWith("." + child.ext))
+          child.name += "." + child.ext;
+        child.path = [...f.path, f.name];
+        child.ancestors = ancestors;
+        child.state = "Waiting";
+        child.bytes = 0;
+        child.attempts = 0;
+        child.selected = true;
+        plan(child, names);
+        child.planned = true;
+        queue.push(child);
+      }
+    }
+    previewState = {
+      title: title || parsed[0].id,
+      nodes,
+      typeFilter: "all",
+      query: "",
+    };
+    $("#preview-search").value = "";
+    renderPreview();
+    previewDlg.showModal();
+  } catch (e) {
+    warn(e.message || "Could not preview this link.");
+  } finally {
+    btnEl.disabled = false;
+    btnEl.textContent = prevLabel;
+  }
+}
+
+$("#preview-btn")?.addEventListener("click", openPreview);
+$("#preview-close")?.addEventListener("click", () => previewDlg.close());
+$("#preview-cancel")?.addEventListener("click", () => previewDlg.close());
+$("#preview-search")?.addEventListener("input", (e) => {
+  if (!previewState) return;
+  previewState.query = e.target.value;
+  renderPreview();
+});
+$("#preview-types")?.addEventListener("click", (e) => {
+  const t = e.target.closest("button[data-ptype]")?.dataset.ptype;
+  if (!t || !previewState) return;
+  previewState.typeFilter = t;
+  renderPreview();
+});
+$("#preview-list")?.addEventListener("change", (e) => {
+  const idx = e.target.dataset.pidx;
+  if (idx === undefined || !previewState) return;
+  const f = previewState.nodes[Number(idx)];
+  if (f) f.selected = !!e.target.checked;
+  renderPreview();
+});
+$("#preview-select-all")?.addEventListener("click", () => {
+  if (!previewState) return;
+  for (const f of previewMatches()) f.selected = true;
+  renderPreview();
+});
+$("#preview-select-none")?.addEventListener("click", () => {
+  if (!previewState) return;
+  for (const f of previewMatches()) f.selected = false;
+  renderPreview();
+});
+$("#preview-download")?.addEventListener("click", async () => {
+  if (!previewState || !supported) return;
+  const selectedNodes = previewState.nodes.filter(
+    (f) => f.folder || f.selected,
+  );
+  const selectedFiles = selectedNodes.filter((f) => !f.folder);
+  if (!selectedFiles.length) return;
+  try {
+    if (!destination) await pick();
+    if (
+      (await destination.requestPermission({ mode: "readwrite" })) !== "granted"
+    )
+      return warn("Allow write access to your selected folder.");
+    for (const n of selectedNodes) delete n.selected;
+    const j = {
+      uid: crypto.randomUUID(),
+      dir: destination,
+      created: Date.now(),
+      state: "Queued",
+      nodes: selectedNodes,
+    };
+    if ($("#batch-next").checked) grant(j);
+    jobs.unshift(j);
+    previewDlg.close();
+    previewState = null;
+    input.value = "";
+    $("nav button").click();
+    await store(j);
+    toast(
+      "Queued " +
+        selectedFiles.length +
+        " selected file" +
+        (selectedFiles.length === 1 ? "" : "s"),
+    );
+    next();
+  } catch (e) {
+    report(e);
   }
 });
 

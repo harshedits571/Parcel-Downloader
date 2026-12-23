@@ -50,6 +50,8 @@ async function fetchRange(f, signal, start, total, version, initial, onProgress)
         signal.throwIfAborted();
         if (chunk.length > part.length - n)
           throw permanent("Drive sent more data than requested.");
+        if (typeof throttleBytes === "function")
+          await throttleBytes(chunk.length, signal);
         part.set(chunk, n);
         n += chunk.length;
         if (onProgress) onProgress(start + n);
