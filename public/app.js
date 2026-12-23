@@ -153,6 +153,7 @@ async function scanOnlyJob(j) {
   controller = new AbortController();
   render();
   try {
+    let isSingleFile = j.nodes.length === 1 && !j.nodes[0].folder;
     for (const f of j.nodes) {
       controller.signal.throwIfAborted();
       if (!f.folder || f.state !== "Waiting") continue;
@@ -185,9 +186,13 @@ async function scanOnlyJob(j) {
       j.nodes.splice(at, 0, ...children);
       f.state = "Saved";
     }
-    j.state = "Saved";
+    j.state = "Ready";
     expanded = j.uid;
-    toast("Scan complete — open or copy links individually");
+    toast(
+      isSingleFile
+        ? "Ready — click Open to download this file"
+        : "Scan complete — open or copy links individually",
+    );
   } catch (e) {
     j.state = "Needs attention";
     j.error = e.message || "Could not scan folder.";
@@ -1848,11 +1853,13 @@ function render() {
             "</div>"
           : "") +
         '<div class="row job-actions">' +
-        (busy
-          ? btn("pause", "Pause")
-          : paused || s.waiting > 0 || s.pausedFiles > 0
-            ? btn("resume", "Resume")
-            : "") +
+        (j.dir
+          ? busy
+            ? btn("pause", "Pause")
+            : paused || s.waiting > 0 || s.pausedFiles > 0
+              ? btn("resume", "Resume")
+              : ""
+          : "") +
         (!busy && s.failed ? btn("retry", "Retry failed") : "") +
         (!busy && j.dir ? btn("change-dir", "Change folder") : "") +
         (!busy && s.done && j.dir ? btn("verify", "Verify saved files") : "") +
