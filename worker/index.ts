@@ -96,7 +96,45 @@ const formats = new Map([
   ["presentation", "pptx"],
   ["drawings", "pdf"],
 ]);
-async function media(id: string, key: string, type: string) {
+
+async function explainPage(res: Response) {
+  const reader = res.body?.getReader();
+  let sample = "";
+  try {
+    while (reader && sample.length < 16384) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      sample += new TextDecoder().decode(value.subarray(0, 16384));
+    }
+  } finally {
+    await reader?.cancel().catch(() => {});
+  }
+  const text = sample.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ");
+  if (
+    /virus scan warning|too large for google to scan|can.t scan this file for viruses/i.test(
+      text,
+    )
+  )
+    return fail(
+      "Google cannot scan this file for viruses. Open in new tab to review Google's warning. Only download if you trust the source, then use Import original.",
+    );
+  if (/quota exceeded|too many users|download limit/i.test(text))
+    return fail("Google's download quota was reached. Try later.");
+  if (/sign in|request access|access denied|permission/i.test(text))
+    return fail(
+      "Google requires sign-in or permission. Check access in Drive.",
+    );
+  return fail(
+    "Google returned a web page instead of a file. Open in new tab to check access or warnings.",
+  );
+}
+async function media(
+  id: string,
+  key: string,
+  type: string,
+  offset: number | null,
+  limit: number,
+) {
   const ext = formats.get(type);
   let url = new URL(
     ext
@@ -118,7 +156,12 @@ async function media(id: string, key: string, type: string) {
     const res = await fetch(url, {
       redirect: "manual",
       signal: abort.signal,
-      headers: { "Accept-Encoding": "identity" },
+      headers: {
+        "Accept-Encoding": "identity",
+        ...(offset === null
+          ? {}
+          : { Range: "bytes=" + offset + "-" + (offset + limit - 1) }),
+      },
     }).finally(() => clearTimeout(timer));
     if ([301, 302, 303, 307, 308].includes(res.status)) {
       await res.body?.cancel();
@@ -138,21 +181,67 @@ async function media(id: string, key: string, type: string) {
     const h = res.headers,
       cd = h.get("content-disposition") || "",
       mime = h.get("content-type") || "";
-    if (
-      res.status !== 200 ||
-      !/^attachment\b/i.test(cd) ||
-      /html|json|xml\b/i.test(
-        mime.split(";")[0].replace("openxmlformats", ""),
-      ) ||
-      !res.body
-    ) {
+
+    if (res.status === 429 || res.status >= 500) {
       await res.body?.cancel();
       return fail(
         res.status === 429
-          ? "Google rate limit. Retry later."
-          : "Google blocked the download or requires confirmation. No file saved.",
-        res.status >= 500 || res.status === 429 ? 503 : 422,
+          ? "Google rate limit. Try later."
+          : "Google Drive is temporarily unavailable (HTTP " +
+              res.status +
+              ").",
+        503,
       );
+    }
+    if (res.status === 404 || res.status === 410) {
+      await res.body?.cancel();
+      return fail(
+        "Google could not find a publicly available file at this link.",
+      );
+    }
+    if (/html/i.test(mime)) return explainPage(res);
+    if (res.status === 401 || res.status === 403) {
+      await res.body?.cancel();
+      return fail(
+        "Google denied public download access. Check permissions in Drive.",
+      );
+    }
+    if (![200, 206].includes(res.status) || !res.body) {
+      await res.body?.cancel();
+      return fail(
+        "No downloadable body from Google (HTTP " + res.status + ").",
+      );
+    }
+    if (
+      !/^attachment\b/i.test(cd) &&
+      !/^video\/[a-z0-9.+-]+(?:;|$)/i.test(mime) &&
+      !/^application\/octet-stream\b/i.test(mime)
+    ) {
+      await res.body.cancel();
+      return fail(
+        "Google did not return a downloadable file. Review the link in Drive.",
+      );
+    }
+    const match = h.get("content-range")?.match(/^bytes (\d+)-(\d+)\/(\d+)$/i);
+    if (res.status === 206) {
+      if (
+        offset === null ||
+        !match ||
+        +match[1] !== offset ||
+        !Number.isSafeInteger(+match[3]) ||
+        +match[3] <= offset ||
+        +match[2] !== Math.min(offset + limit, +match[3]) - 1 ||
+        h.has("content-encoding")
+      ) {
+        await res.body.cancel();
+        return fail(
+          "Drive returned an inconsistent byte range. Retry the file.",
+          502,
+        );
+      }
+    } else if (offset !== null && (offset !== 0 || limit === 512)) {
+      await res.body.cancel();
+      return fail("Drive did not honor the requested byte range.");
     }
     let name =
       cd.match(/filename="([^"]+)"/i)?.[1] ||
@@ -172,7 +261,17 @@ async function media(id: string, key: string, type: string) {
     });
     const len = h.get("content-length");
     if (len && !h.has("content-encoding")) out.set("X-Parcel-Length", len);
-    return new Response(res.body, { headers: out });
+
+    if (res.status === 206 && match) {
+      out.set("X-Parcel-Range", match.slice(1).join("/"));
+      out.set("X-Parcel-Length", match[3]);
+      out.set(
+        "X-Parcel-Version",
+        h.get("etag") || h.get("last-modified") || "",
+      );
+      out.set("Content-Range", h.get("content-range")!);
+    }
+    return new Response(res.body, { headers: out, status: res.status });
   }
   return fail("Google requires an additional confirmation. No file saved.");
 }
@@ -197,8 +296,20 @@ export default {
     )
       return fail("Invalid request", 400);
     try {
-      const { id, key = "", type = "" } = (await req.json()) as any;
+      const {
+        id,
+        key = "",
+        type = "",
+        offset = null,
+        limit = 4194304,
+      } = (await req.json()) as any;
       if (
+        (offset !== null &&
+          (!Number.isSafeInteger(offset) ||
+            offset < 0 ||
+            offset > 6e12 ||
+            type)) ||
+        ![512, 4194304].includes(limit) ||
         typeof id !== "string" ||
         !valid.test(id) ||
         typeof key !== "string" ||
@@ -208,7 +319,7 @@ export default {
         return fail("Invalid Drive link", 400);
       return await (url.pathname === "/listing"
         ? listing(id, key)
-        : media(id, key, type));
+        : media(id, key, type, offset, limit));
     } catch {
       return fail("Drive connection interrupted. Retry later.", 503);
     }

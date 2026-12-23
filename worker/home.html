@@ -5,8 +5,8 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <title>Parcel · Drive downloads</title>
-    <link rel="stylesheet" href="/style.css" />
-    <script defer src="/app.js?v=3"></script>
+    <link rel="stylesheet" href="/style.css?v=4" />
+    <script defer src="/app.js?v=6"></script>
   </head>
   <body>
     <header>
@@ -103,6 +103,14 @@
         <i data-icon="folder"></i>
         <button id="choose">Choose destination</button
         ><span id="location">Select once for this session</span
+        ><label class="parallel push" for="concurrency"
+          >Parallel
+          <select id="concurrency" aria-label="Parallel downloads">
+            <option value="1">1</option>
+            <option value="2">2</option>
+            <option value="3" selected>3</option>
+            <option value="5">5</option>
+          </select></label
         ><button class="flat" id="clear">Clear history</button>
       </div>
       <p id="unsupported" hidden>
@@ -134,7 +142,8 @@
       <p>
         Use desktop Chrome or Edge. Choose a writable destination once and keep
         this tab open. Paste a public Google Drive file or folder link. Parcel
-        saves up to three files at a time. No new tabs or ZIPs.
+        saves up to five files at a time (configurable via Parallel) with live
+        speed, percentage and ETA.
       </p>
       <p>
         Parcel streams public content through its server without storing files
@@ -143,10 +152,17 @@
         created when Google exposes them.
       </p>
       <p>
-        Pause stops active requests. Resume restarts unfinished files and skips
-        saved files. After a reload, approve access again if asked. Verify
-        checks saved files for changes. Retry creates a new copy if a damaged
-        file still exists.
+        Pause stops the whole transfer or an individual file. Resume restarts
+        unfinished files and skips saved files. Failed files retry automatically
+        up to three times, and you can retry manually anytime. If a file still
+        fails, click <strong>Open in new tab</strong> (or copy all failed links)
+        to review Google's response. If Google cannot scan a file, only proceed
+        if you trust its source. After downloading it, choose
+        <strong>Import original</strong> on the failed row and select the
+        complete file from Downloads. Parcel copies it locally to the matching
+        folder without uploading it. The original remains in Downloads. The name
+        and available size are checked, but Parcel cannot verify its identity
+        against Drive.
       </p>
       <p>
         Names unavailable on your device are adjusted. Conflicts get numbered
