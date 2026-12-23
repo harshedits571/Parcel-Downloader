@@ -1713,6 +1713,8 @@ function render() {
   $("#start").disabled = !ready;
   $("#choose").disabled = !supported;
   $("#unsupported").hidden = supported;
+  const tipEl = $("#folder-tip");
+  if (tipEl) tipEl.hidden = !supported || !!destination;
   $("#clear").disabled = !!active || !jobs.length;
   const sel = $("#concurrency");
   if (sel) sel.value = String(maxParallel);
@@ -1896,14 +1898,25 @@ async function pick() {
   destination = await window.showDirectoryPicker({
     mode: "readwrite",
     id: "parcel",
+    startIn: "downloads",
   });
   render();
 }
 function report(e) {
-  if (e.name !== "AbortError")
-    warn(
-      e.message || "Could not access this folder. Choose another destination.",
+  if (e.name === "AbortError") return;
+  if (
+    e.name === "SecurityError" ||
+    /system files|not allowed to open|cannot open this folder/i.test(
+      e.message || "",
+    )
+  ) {
+    return warn(
+      "That folder is protected by your browser. Click Choose folder, create a new subfolder (e.g. Downloads\\Parcel), and select that subfolder instead.",
     );
+  }
+  warn(
+    e.message || "Could not access this folder. Choose another destination.",
+  );
 }
 $("#choose").onclick = () => pick().catch(report);
 $("#concurrency").onchange = (e) => {
@@ -2193,6 +2206,7 @@ $("#jobs").onclick = async (e) => {
       const nextDir = await window.showDirectoryPicker({
         mode: "readwrite",
         id: "parcel",
+        startIn: "downloads",
       });
       if (!(await j.dir.isSameEntry(nextDir)) && j.nodes.some((f) => f.check)) {
         if (
