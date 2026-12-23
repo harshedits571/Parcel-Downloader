@@ -101,7 +101,27 @@ function monitor(id,title){
  if(st==='downloading'&&s.size)bar.value=s.done/s.size;else bar.removeAttribute('value')
  if(st!==last){
  last=st;actions.replaceChildren()
- if(st==='ready'){const a=document.createElement('a');a.className='save';a.href='/api/'+id+'/save';a.download='';a.textContent='Save '+s.out.split('.').pop().toUpperCase()+' ↓';actions.append(a)}
+ if(st==='ready'){
+ const a=document.createElement('a');a.href='/api/'+id+'/save';a.download=''
+ const ext=s.out.split('.').pop(),label='Save '+ext.toUpperCase()+' ↓'
+ if(location.hostname==='127.0.0.1'&&window.showSaveFilePicker){
+ const save=button(label,async()=>{
+  try{
+   const dest=await window.showSaveFilePicker({suggestedName:'Parcel - '+s.title.replace(/[^\p{L}\p{N} ._-]/gu,'_').slice(0,90)+'.'+ext})
+   const r=await fetch('/media/'+id+'/content')
+   if(!r.ok||r.headers.get('content-type')!=='application/octet-stream')throw Error('File unavailable ('+r.status+'). Please retry.')
+   let n=0
+   await r.body.pipeThrough(new TransformStream({
+    transform(chunk,ctrl){n+=chunk.byteLength;msg.textContent='Saving '+bytes(n)+' of '+bytes(s.size);ctrl.enqueue(chunk)},
+    flush(){if(n!==s.size)throw Error('Incomplete save. Please retry.')}
+   })).pipeTo(await dest.createWritable())
+   msg.textContent='Saved · '+dest.name
+  }catch(e){if(e.name!=='AbortError')msg.textContent=e.message}
+ })
+ save.className='save';a.textContent='Browser download';actions.append(save)
+ }else{a.className='save';a.textContent=label}
+ actions.append(a)
+ }
  else if(st==='paused'||st==='failed')actions.append(button(st==='paused'?'Resume':'Retry',()=>action('resume')))
  else if(st!=='processing')actions.append(button('Pause',()=>action('pause')))
  actions.append(button('Remove',()=>action('remove')))

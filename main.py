@@ -11,6 +11,7 @@ root=Path(__file__).resolve().parent
 cloud=bool(os.getenv('RENDER_EXTERNAL_HOSTNAME'))
 host=os.getenv('RENDER_EXTERNAL_HOSTNAME','127.0.0.1:4190')
 origin=('https://' if cloud else 'http://')+host
+site='https://parcel-drive-downloads.harshks7890.chatgpt.site'
 jobs={}
 slots=asyncio.Semaphore(1 if cloud else 3)
 usage=0
@@ -27,9 +28,13 @@ class Selection(BaseModel):
 
 @app.middleware('http')
 async def secure(r:Request,next):
-    if r.url.path!='/health' and (r.headers.get('host')!=host or (r.method=='POST' and (r.headers.get('origin')!=origin or r.headers.get('content-type')!='application/json' or not r.headers.get('content-length','').isdigit() or int(r.headers['content-length'])>8192))):
+    inline=r.headers.get('origin')==site and r.url.path.startswith('/api/') and (cloud or os.getenv('PARCEL_INLINE')=='1')
+    if r.url.path!='/health' and (r.headers.get('host')!=host or (r.method=='POST' and ((not inline and r.headers.get('origin')!=origin) or r.headers.get('content-type')!='application/json' or not r.headers.get('content-length','').isdigit() or int(r.headers['content-length'])>8192))):
         return Response(status_code=403)
-    res=await next(r)
+    res=Response(status_code=204) if inline and r.method=='OPTIONS' else await next(r)
+    if inline:
+        res.headers.update({'Access-Control-Allow-Origin':site,'Vary':'Origin','Access-Control-Allow-Methods':'POST, GET','Access-Control-Allow-Headers':'Content-Type','Access-Control-Max-Age':'600'})
+        if not cloud:res.headers['Access-Control-Allow-Private-Network']='true'
     res.headers.update({'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"})
     return res
 
@@ -117,7 +122,8 @@ async def change(key:str,action:Literal['pause','resume','remove']):
     return j['state']
 
 @app.get('/api/{key}/save')
-async def save(key:str):
+@app.get('/media/{key}/content')
+async def save(key:str,request:Request):
     global usage
     j=get(key)
     s=j['state']
@@ -126,7 +132,8 @@ async def save(key:str):
     j['time']=time.time()
     usage+=s['size']
     name=re.sub(r'[^\w .()-]','_',s['title'])[:100].strip('. ') or 'Media'
-    return FileResponse(Path(j['tmp'].name)/s['out'],filename='Parcel - '+name+Path(s['out']).suffix,media_type='application/octet-stream')
+    fn=None if request.headers.get('origin')==site or (not cloud and request.url.path.startswith('/media/')) else 'Parcel - '+name+Path(s['out']).suffix
+    return FileResponse(Path(j['tmp'].name)/s['out'],filename=fn,media_type='application/octet-stream')
 
 if __name__=='__main__':
     uvicorn.run(app,host='0.0.0.0' if cloud else '127.0.0.1',port=int(os.getenv('PORT','10000')) if cloud else 4190,access_log=False,proxy_headers=False)
