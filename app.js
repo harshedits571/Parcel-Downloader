@@ -120,3 +120,11 @@ $('start').onclick=async()=>{
  }catch(e){tell(e.message)}finally{$('start').disabled=false}
 }
 for(const [id,name] of Object.entries(ids))monitor(id,name)
+if(location.hash.startsWith('#source=')){
+ const link=new URLSearchParams(location.hash.slice(1)).get('source')
+ history.replaceState(null,'','/')
+ if(link?.startsWith('https://')&&link.length<=2048){
+  $('link').value=link
+  inspect({link})
+ }
+}

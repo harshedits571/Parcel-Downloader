@@ -132,5 +132,8 @@ if __name__=='__main__':
         reason='The service did not return a playable public stream.'
         for token,txt in [('429','Source rate limit reached. Try later.'),('403','Source denied access.'),('sign in','Source requires verification or sign-in.'),('login','Source requires login.'),('timed out','Source timed out. Check your connection and retry.'),('certificate','Source TLS verification failed.'),('drm','Protected media is unavailable.'),('region','Unavailable in this region.'),('unavailable','Media unavailable from this connection.')]:
             if token in msg:reason=txt;break
+        if 'youtube' in msg and reason.startswith('The service'):reason='YouTube did not provide a playable format on this connection. Check availability or try the Windows app.'
+        if 'instagram' in msg and reason.startswith('The service'):reason='Instagram did not return public media. This post may require login.'
+        if 'tiktok' in msg and reason.startswith('The service'):reason='TikTok did not return a video. Check regional availability.'
         if os.getenv('PARCEL_DEBUG'):raise
         emit(status='failed',error=reason)

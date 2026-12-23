@@ -123,6 +123,7 @@ async def save(key:str):
     s=j['state']
     if s['status']!='ready':raise HTTPException(409)
     if cloud and usage+s['size']>512*1024**2:raise HTTPException(429,'Free session bandwidth limit reached.')
+    j['time']=time.time()
     usage+=s['size']
     name=re.sub(r'[^\w .()-]','_',s['title'])[:100].strip('. ') or 'Media'
     return FileResponse(Path(j['tmp'].name)/s['out'],filename='Parcel - '+name+Path(s['out']).suffix,media_type='application/octet-stream')
