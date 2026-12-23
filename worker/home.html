@@ -1,6 +1,7 @@
 <!doctype html>
 <html lang="en">
-  <head><meta name="referrer" content="no-referrer">
+  <head>
+    <meta name="referrer" content="no-referrer" />
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <title>Parcel · Drive downloads</title>
@@ -22,7 +23,9 @@
           >Parcel
         </div>
         <span class="divider"></span><span class="sub">Drive downloader</span
-        ><button id="help" class="flat push">How it works</button></div></header>
+        ><button id="help" class="flat push">How it works</button>
+      </div>
+    </header>
     <main class="wrap">
       <section class="hero">
         <svg class="art" viewBox="0 0 340 260" fill="none" aria-hidden="true">
@@ -76,7 +79,7 @@
         </svg>
         <div class="composer">
           <h1>New download</h1>
-          <p>Download public Drive files individually. No ZIPs.</p>
+          <p>Save public Drive files and folders directly to your device.</p>
           <form>
             <div class="inputbox">
               <i data-icon="link"></i
@@ -90,21 +93,71 @@
               <i data-icon="down"></i>Download
             </button>
           </form>
-          <div id="alert" role="alert"></div><div class="row scopes">Public links only &nbsp; · &nbsp; No account required</div></div></section><div class="destination row"><i data-icon="folder"></i> Browser downloads <button class="flat" id="clear">Clear history</button></div><section class="queue">
+          <div id="alert" role="alert"></div>
+          <div class="row scopes">
+            Public links only &nbsp; · &nbsp; No ZIPs &nbsp; · &nbsp; No sign-in
+          </div>
+        </div>
+      </section>
+      <div class="destination row">
+        <i data-icon="folder"></i>
+        <button id="choose">Choose destination</button
+        ><span id="location">Select once for this session</span
+        ><button class="flat" id="clear">Clear history</button>
+      </div>
+      <p id="unsupported" hidden>
+        Direct folder saving requires desktop Chrome or Edge. Open this site in
+        a regular browser tab and allow folder access.
+      </p>
+      <section class="queue">
         <div class="row">
           <h2>Transfers</h2>
           <span id="count">0</span><span class="push" id="status"></span>
         </div>
         <nav class="row">
-          <button class="selected">All</button><button>Folders</button
-          ><button>Ready</button><button>Requested</button>
+          <button class="selected">All</button><button>Active</button
+          ><button>Needs attention</button><button>Saved</button>
         </nav>
         <div id="jobs"></div>
       </section>
       <footer class="row">
-        <span class="dot"></span>History on this device<span class="push">Parcel for web</span></footer>
+        <span class="dot"></span>History on this device<span class="push"
+          >Parcel for web</span
+        >
+      </footer>
     </main>
-    <dialog><div class="row"><h2>How it works</h2><button id="close" class="flat push">Close</button></div><p>Paste a public file link to start a download from Google. Allow new tabs if requested. Google may require confirmation or deny access.</p><p>Folder links go to Parcel’s public listing service. It reads visible links from Google’s public folder view. Listings may be incomplete. If a folder is unavailable, open it in Drive and paste individual file links.</p><p>Pause or resume folder discovery here. Choose Download for each file. Your browser controls saving, pausing and resuming files. Folder paths are labels only.</p><p>Requested means sent to Google. Check your browser downloads to confirm completion. Clear history removes saved links from this browser.</p></dialog>
+    <dialog>
+      <div class="row">
+        <h2>Direct downloads</h2>
+        <button id="close" class="flat push">Close</button>
+      </div>
+      <p>
+        Use desktop Chrome or Edge. Choose a writable destination once and keep
+        this tab open. Paste a public Google Drive file or folder link. Parcel
+        saves up to three files at a time. No new tabs or ZIPs.
+      </p>
+      <p>
+        Parcel streams public content through its server without storing files
+        there. Google may limit listings, block downloads or require
+        confirmation. Compare the listed count with Drive. Empty folders are
+        created when Google exposes them.
+      </p>
+      <p>
+        Pause stops active requests. Resume restarts unfinished files and skips
+        saved files. After a reload, approve access again if asked. Verify
+        checks saved files for changes. Retry creates a new copy if a damaged
+        file still exists.
+      </p>
+      <p>
+        Names unavailable on your device are adjusted. Conflicts get numbered
+        copies. Listing order is shown here. Your file manager controls disk
+        sorting. Google documents are exported to Office formats or PDF.
+      </p>
+      <p>
+        History and folder references stay in this browser. Clear history
+        removes records, leaving saved files on disk.
+      </p>
+    </dialog>
     <div id="toast" hidden role="alert"></div>
   </body>
 </html>

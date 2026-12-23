@@ -493,3 +493,65 @@ article .row > strong {
     font-size: 13px;
   }
 }
+.destination {
+  gap: 12px;
+  flex-wrap: wrap;
+}
+#location {
+  overflow-wrap: anywhere;
+}
+#choose {
+  color: #5137cc;
+}
+#unsupported {
+  background: #fff4db;
+  padding: 16px;
+  border-radius: 10px;
+}
+button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+article strong {
+  overflow-wrap: anywhere;
+}
+#jobs .file {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+#jobs .file div {
+  min-width: 130px;
+}
+#jobs .file small {
+  overflow-wrap: anywhere;
+}
+#jobs .file button {
+  padding: 6px 10px;
+}
+#jobs .file .error {
+  display: block;
+}
+#jobs .detail {
+  max-height: 385px;
+  overflow: auto;
+}
+#jobs progress {
+  display: block;
+}
+#jobs .meta {
+  overflow-wrap: anywhere;
+}
+#jobs .tag {
+  white-space: nowrap;
+}
+@media (max-width: 740px) {
+  #location {
+    order: 3;
+    width: 100%;
+  }
+  #choose {
+    font-size: 13px;
+  }
+}

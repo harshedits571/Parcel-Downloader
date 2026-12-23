@@ -42,196 +42,593 @@ function parse(link) {
     drawings: "pdf",
   }[type];
   const folder = m?.[1] === "folders" || url.pathname.includes("folderview");
-  const view = folder
-    ? "https://drive.google.com/drive/folders/" + id
-    : "https://drive.google.com/open?id=" + id;
-  const target = ext
-    ? "https://docs.google.com/" +
-      type +
-      "/d/" +
-      id +
-      "/export" +
-      (type === "presentation" || type === "drawings"
-        ? "/" + ext
-        : "?format=" + ext)
-    : "https://drive.google.com/uc?export=download&id=" + id;
-  const withKey = (s) =>
-    s + (key ? (s.includes("?") ? "&" : "?") + "resourcekey=" + key : "");
-  return { id, key, folder, view: withKey(view), target: withKey(target) };
+  return { id, key, folder, type: ext ? type : "", ext };
 }
+
+let jobs = [],
+  destination,
+  active,
+  controller,
+  tab = 0,
+  expanded,
+  ready = false,
+  dirty = false;
+const supported = typeof window.showDirectoryPicker === "function";
+const warn = (t) => ($("#alert").textContent = t);
 const escape = (s) =>
-  String(s)
+  String(s ?? "")
     .replaceAll("&", "&amp;")
     .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;");
-let jobs = [],
-  tab = 0;
-try {
-  jobs = JSON.parse(localStorage.parcel || "[]");
-} catch {}
-for (const j of jobs) if (j.status === "Scanning") j.status = "Paused";
-const runners = new Map();
-function save() {
+    .replaceAll(">", "&gt;");
+const size = (n) =>
+  n >= 1048576
+    ? (n / 1048576).toFixed(1) + " MB"
+    : n >= 1024
+      ? (n / 1024).toFixed(1) + " KB"
+      : n + " B";
+const database = new Promise((resolve, reject) => {
+  const r = indexedDB.open("parcel-stream", 1);
+  r.onupgradeneeded = () =>
+    r.result.createObjectStore("jobs", { keyPath: "uid" });
+  r.onsuccess = () => resolve(r.result);
+  r.onerror = () => reject(r.error);
+});
+async function store(j) {
+  dirty = true;
   try {
-    localStorage.parcel = JSON.stringify(jobs);
+    const db = await database;
+    const tx = db.transaction("jobs", "readwrite");
+    if (j) tx.objectStore("jobs").put(j);
+    else tx.objectStore("jobs").clear();
+    await new Promise((r, e) => {
+      tx.oncomplete = r;
+      tx.onabort = e;
+    });
   } catch {
-    $("#alert").textContent = "Browser storage full. Keep this tab open.";
+    warn(
+      "Storage unavailable. Keep this tab open. Recovery after reload is unavailable.",
+    );
   }
+}
+async function restore() {
+  try {
+    const db = await database;
+    jobs = await new Promise((resolve, reject) => {
+      const r = db.transaction("jobs").objectStore("jobs").getAll();
+      r.onsuccess = () =>
+        resolve(r.result.sort((a, b) => b.created - a.created));
+      r.onerror = () => reject(r.error);
+    });
+    for (const j of jobs) {
+      if (!["Saved", "Needs attention"].includes(j.state)) j.state = "Paused";
+      for (const f of j.nodes)
+        if (["Saving", "Retrying"].includes(f.state)) {
+          f.state = "Waiting";
+          f.bytes = 0;
+        }
+    }
+  } catch {
+    warn("History unavailable. Keep this tab open.");
+  }
+  ready = true;
   render();
 }
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function request(f, signal) {
+  const r = await fetch(f.folder ? "/listing" : "/media", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id: f.id, key: f.key, type: f.type }),
+    signal,
+    cache: "no-store",
+  });
+  if (!r.ok) {
+    const msg =
+      (await r.json().catch(() => null))?.error ||
+      "Service unavailable (" + r.status + ")";
+    throw Object.assign(Error(msg), {
+      permanent: r.status < 500 && r.status !== 429,
+    });
+  }
+  if (!f.folder && (r.headers.get("x-parcel-file") !== "1" || !r.body))
+    throw Error("Unexpected response. No file saved.");
+  return r;
+}
+const clean = (name) => {
+  let s =
+    name
+      .normalize("NFC")
+      .replace(/[<>:"/\\|?*\x00-\x1f]/g, "_")
+      .replace(/[ .]+$/, "") || "_";
+  if (/^(con|aux|prn|nul|com\d|lpt\d)(\.|$)/i.test(s)) s = "_" + s;
+  if (s.length > 200)
+    s = s.slice(0, 175).toWellFormed() + s.slice(-24).toWellFormed();
+  return s;
+};
+async function exists(dir, name) {
+  try {
+    await dir.getFileHandle(name);
+    return true;
+  } catch (e) {
+    if (e.name === "TypeMismatchError") return true;
+    if (e.name === "NotFoundError") return false;
+    throw e;
+  }
+}
+async function reserve(dir, node, used = new Set()) {
+  const base = clean(node.name),
+    pos = node.folder ? -1 : base.lastIndexOf(".");
+  let name = base,
+    n = 1;
+  while (used.has(name.toUpperCase()) || (await exists(dir, name))) {
+    const suffix = " (" + ++n + ")";
+    name =
+      pos > 0 ? base.slice(0, pos) + suffix + base.slice(pos) : base + suffix;
+  }
+  used.add(name.toUpperCase());
+  node.local = name;
+}
+async function parent(j, f) {
+  let d = j.dir;
+  for (const part of f.path)
+    d = await d.getDirectoryHandle(part, { create: true });
+  return d;
+}
+async function scanFolder(j, f, signal) {
+  const { title, links, overflow } = await (await request(f, signal)).json();
+  signal.throwIfAborted();
+  if (!title || !Array.isArray(links)) throw Error("Invalid folder response");
+  const dir = await parent(j, f);
+  if (!f.name) f.name = title;
+  if (!f.local) await reserve(dir, f);
+  const sub = await dir.getDirectoryHandle(f.local, { create: true });
+  const names = new Set(),
+    children = [],
+    ancestors = [...f.ancestors, f.id];
+  for (const link of links) {
+    signal.throwIfAborted();
+    let child;
+    try {
+      child = parse(link.href);
+    } catch {
+      j.warning = "Some Drive links could not be read.";
+      continue;
+    }
+    if (ancestors.includes(child.id)) {
+      j.warning = "Circular folder links were skipped.";
+      continue;
+    }
+    child.name = link.name || child.id;
+    if (child.ext && !child.name.toLowerCase().endsWith("." + child.ext))
+      child.name += "." + child.ext;
+    child.path = [...f.path, f.local];
+    child.ancestors = ancestors;
+    child.state = "Waiting";
+    child.bytes = 0;
+    await reserve(sub, child, names);
+    children.push(child);
+  }
+  if (overflow)
+    j.warning =
+      "Check the listed count against Drive. This listing may be truncated.";
+  const at = j.nodes.indexOf(f) + 1;
+  j.nodes.splice(at, 0, ...children);
+  f.state = "Saved";
+}
+async function digest(file) {
+  if (file.size > 16777216) return null;
+  const bytes = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
+  return Array.from(new Uint8Array(bytes), (n) =>
+    n.toString(16).padStart(2, "0"),
+  ).join("");
+}
+async function saveFile(j, f, signal) {
+  f.bytes = 0;
+  const r = await request(f, signal);
+  const len = r.headers.get("x-parcel-length");
+  f.total = len === null ? null : Number(len);
+  const dir = await parent(j, f);
+  if (!f.name)
+    f.name = decodeURIComponent(r.headers.get("x-parcel-name") || "") || f.id;
+  let file,
+    writer,
+    reader = r.body.getReader(),
+    prefix = [],
+    n = 0;
+  try {
+    while (n < 512) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      prefix.push(value);
+      n += value.length;
+    }
+    const first = new TextDecoder()
+      .decode(await new Blob(prefix).slice(0, 512).arrayBuffer())
+      .trimStart();
+    if (
+      /^<(?:!doctype\s+html|html|head|body|script|form)\b/i.test(first) ||
+      (!n && f.total !== 0)
+    )
+      throw Object.assign(Error("Unexpected Google response. No file saved."), {
+        permanent: true,
+      });
+    signal.throwIfAborted();
+    if (!f.local || (await exists(dir, f.local)))
+      await reserve(
+        dir,
+        f,
+        new Set(
+          j.nodes
+            .filter(
+              (x) =>
+                x !== f && x.local && x.path.join("/") === f.path.join("/"),
+            )
+            .map((x) => x.local.toUpperCase()),
+        ),
+      );
+    file = await dir.getFileHandle(f.local, { create: true });
+    if ((await file.getFile()).size)
+      throw Error("Destination changed. Retry to save a separate copy.");
+    writer = await file.createWritable({ mode: "exclusive" });
+    const write = async (chunk) => {
+      signal.throwIfAborted();
+      await writer.write(chunk);
+      f.bytes += chunk.length;
+      dirty = true;
+    };
+    for (const part of prefix) await write(part);
+    prefix = [];
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      await write(value);
+    }
+    if (f.total != null && f.bytes !== f.total)
+      throw Error("Incomplete file. Retry download.");
+    signal.throwIfAborted();
+    await writer.close();
+    writer = null;
+    const result = await file.getFile();
+    if (result.size !== f.bytes) throw Error("Saved size mismatch");
+    f.modified = result.lastModified;
+    f.hash = await digest(result);
+    f.state = "Saved";
+  } finally {
+    await reader.cancel().catch(() => {});
+    if (writer) await writer.abort().catch(() => {});
+    if (file && f.state !== "Saved")
+      try {
+        const check = await dir.getFileHandle(f.local);
+        if ((await file.isSameEntry(check)) && !(await check.getFile()).size)
+          await dir.removeEntry(f.local);
+      } catch {}
+  }
+}
+async function processNode(j, f, signal) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    signal.throwIfAborted();
+    f.state = "Saving";
+    f.error = "";
+    dirty = true;
+    try {
+      if (f.folder) await scanFolder(j, f, signal);
+      else await saveFile(j, f, signal);
+      break;
+    } catch (e) {
+      if (signal.aborted) {
+        f.state = "Waiting";
+        f.bytes = 0;
+        throw e;
+      }
+      if (e.permanent || attempt === 2 || e instanceof DOMException) {
+        f.state = "Failed";
+        f.error = e.message;
+        f.bytes = 0;
+        break;
+      }
+      f.state = "Retrying";
+      f.error = e.message;
+      dirty = true;
+      await sleep(600 * (attempt + 1));
+    }
+  }
+  await store(j);
+}
+async function verify(j, signal) {
+  for (const f of j.nodes) {
+    signal.throwIfAborted();
+    if (f.folder || f.state !== "Saved") continue;
+    try {
+      const dir = await parent(j, f);
+      const file = await (await dir.getFileHandle(f.local)).getFile();
+      if (
+        file.size !== f.bytes ||
+        (f.hash
+          ? (await digest(file)) !== f.hash
+          : file.lastModified !== f.modified)
+      )
+        throw Error("File changed");
+    } catch {
+      f.state = "Failed";
+      f.error = "File missing or changed";
+      f.bytes = 0;
+      await store(j);
+    }
+  }
+}
+async function run(j) {
+  const signal = controller.signal;
+  try {
+    if ((await j.dir.queryPermission({ mode: "readwrite" })) !== "granted")
+      throw Error("Resume and grant folder access.");
+    if (j.verify) {
+      j.state = "Verifying";
+      await verify(j, signal);
+      j.verify = false;
+    } else {
+      j.state = "Scanning";
+      await store(j);
+      for (const f of j.nodes) {
+        signal.throwIfAborted();
+        if (f.folder && f.state === "Waiting") await processNode(j, f, signal);
+      }
+      j.state = "Saving";
+      dirty = true;
+      const pending = j.nodes.filter((f) => !f.folder && f.state === "Waiting");
+      let i = 0;
+      const runner = async () => {
+        while (!signal.aborted && i < pending.length)
+          await processNode(j, pending[i++], signal);
+      };
+      const results = await Promise.allSettled([runner(), runner(), runner()]);
+      const rejected = results.find((x) => x.status === "rejected");
+      if (rejected) throw rejected.reason;
+    }
+    signal.throwIfAborted();
+    j.state = j.nodes.some((f) => f.state === "Failed")
+      ? "Needs attention"
+      : "Saved";
+  } catch (e) {
+    j.state = "Paused";
+    j.error = signal.aborted ? "" : e.message;
+    for (const f of j.nodes)
+      if (["Retrying", "Saving"].includes(f.state)) {
+        f.state = "Waiting";
+        f.bytes = 0;
+      }
+  }
+  await store(j);
+  active = null;
+  next();
+}
+function next() {
+  render();
+  if (active) return;
+  const j = jobs.findLast((x) => x.state === "Queued");
+  if (j) {
+    active = j;
+    controller = new AbortController();
+    run(j);
+  }
+}
+
+const btn = (action, title, index = "") =>
+  '<button data-action="' +
+  action +
+  '" data-index="' +
+  index +
+  '">' +
+  title +
+  "</button>";
 function render() {
+  dirty = false;
   $("#count").textContent = jobs.length;
+  $("#location").textContent = destination
+    ? destination.name || "Selected folder"
+    : "Select once for this session";
+  $("#start").disabled = !supported || !ready;
+  $("#choose").disabled = !supported;
+  $("#unsupported").hidden = supported;
+  $("#clear").disabled = !!active || !jobs.length;
+  const scroll = $(".detail")?.scrollTop || 0;
   const html = jobs
-    .map((j, i) => {
-      if (tab === 1 && !j.folder) return "";
-      const rows = j.files
-        .map((f, k) => {
-          if ((tab === 2 && f.sent) || (tab === 3 && !f.sent)) return "";
-          return (
-            '<div class="file row"><div>' +
-            escape(f.name) +
-            '</div><span class="tag">' +
-            (f.sent ? "Requested" : "Ready") +
-            '</span><button data-file="' +
-            k +
-            '">' +
-            (f.sent ? "Retry" : "Download") +
-            "</button></div>"
-          );
-        })
-        .join("");
-      if (tab >= 2 && !rows) return "";
+    .map((j) => {
+      const root = j.nodes[0],
+        busy = active === j || j.state === "Queued",
+        paused = j.state === "Paused";
+      if (
+        tab &&
+        ![
+          true,
+          busy || paused,
+          j.state === "Needs attention",
+          j.state === "Saved",
+        ][tab]
+      )
+        return "";
+      const files = j.nodes.filter((f) => !f.folder),
+        done = files.filter((f) => f.state === "Saved").length,
+        failed = j.nodes.filter((f) => f.state === "Failed").length;
+      const total = files.reduce((n, f) => n + f.bytes, 0);
+      const detail = expanded === j.uid;
+      const rows = detail
+        ? j.nodes
+            .map(
+              (f, i) =>
+                '<div class="file"><div>' +
+                escape([...f.path, f.local || f.name || f.id].join(" / ")) +
+                (f.folder ? " /" : "") +
+                "<br><small>" +
+                (f.folder
+                  ? "Folder"
+                  : size(f.bytes) +
+                    (f.total != null ? " of " + size(f.total) : "")) +
+                '</small><small class="error">' +
+                escape(f.error) +
+                '</small></div><span class="tag ' +
+                (f.state === "Failed"
+                  ? "failed"
+                  : f.state === "Saved"
+                    ? "done"
+                    : "") +
+                '">' +
+                f.state +
+                "</span>" +
+                (!busy && !paused && f.state === "Failed"
+                  ? btn("one", "Retry", i)
+                  : "") +
+                "</div>",
+            )
+            .join("")
+        : "";
+      const frac =
+        files.reduce(
+          (n, f) =>
+            n +
+            (f.state === "Saved"
+              ? 1
+              : f.total
+                ? Math.min(0.99, f.bytes / f.total)
+                : 0),
+          0,
+        ) / (files.length || 1);
       return (
-        '<article data-job="' +
-        i +
+        '<article data-id="' +
+        j.uid +
         '"><div class="row"><strong>' +
-        escape(j.name) +
-        '</strong><a target="_blank" rel="noopener noreferrer" href="' +
-        escape(j.view) +
-        '">Open in Drive</a>' +
-        (j.todo.length
-          ? "<button data-run>" +
-            ({ Scanning: "Pause", Paused: "Resume" }[j.status] ||
-              "Retry scan") +
-            "</button>"
-          : "") +
+        escape(
+          root.local ||
+            root.name ||
+            (root.folder ? "Drive folder" : "Drive file"),
+        ) +
+        '</strong><span class="tag ' +
+        (failed ? "failed" : j.state === "Saved" ? "done" : "") +
+        '">' +
+        j.state +
+        '</span></div><div class="meta">' +
+        done +
+        " / " +
+        files.length +
+        " files · " +
+        (j.nodes.length - files.length) +
+        " folders · " +
+        size(total) +
+        (failed ? " · " + failed + " failed" : "") +
+        " · " +
+        escape(j.dir.name || "Selected folder") +
+        '</div><progress max="1" ' +
+        (j.state === "Scanning"
+          ? ""
+          : 'value="' + (j.state === "Saved" ? 1 : frac) + '"') +
+        '></progress><div class="error">' +
+        escape(j.warning || j.error) +
+        '</div><div class="row">' +
+        (busy
+          ? btn("pause", "Pause")
+          : paused
+            ? btn("resume", "Resume")
+            : (failed ? btn("retry", "Retry failed") : "") +
+              (done ? btn("verify", "Verify saved files") : "")) +
+        '<span class="push"></span>' +
+        btn("details", detail ? "Hide files" : "View files") +
         "</div>" +
-        (j.folder
-          ? '<p class="meta">' +
-            escape(j.status) +
-            " · " +
-            j.files.length +
-            " files · Check Drive for unlisted items.</p>"
-          : "") +
-        j.skipped
-          .map(
-            (x) =>
-              '<p class="error">No public listing for <a target="_blank" rel="noreferrer" href="' +
-              escape(x.view) +
-              '">' +
-              escape(x.name) +
-              "</a>. Open in Drive and paste individual links.</p>",
-          )
-          .join("") +
-        rows +
+        (detail ? '<div class="detail">' + rows + "</div>" : "") +
         "</article>"
       );
     })
     .join("");
-  $("#jobs").innerHTML =
+  const markup =
     html ||
     empty +
       "<strong>" +
-      (tab ? "No matching items" : "No transfers yet") +
-      "</strong><p>Your public Drive links will appear here.</p></div>";
-}
-function send(j, f) {
-  window.open(f.target, "_blank", "noopener,noreferrer");
-  f.sent = true;
-  save();
-}
-async function scan(j) {
-  const c = new AbortController();
-  runners.set(j, c);
-  j.status = "Scanning";
-  save();
-  try {
-    while (j.todo.length) {
-      const x = j.todo[0];
-      const res = await fetch("/listing", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id: x.id, key: x.key }),
-        signal: c.signal,
-      });
-      if (!res.ok) throw Error();
-      const { links } = await res.json();
-      c.signal.throwIfAborted();
-      let valid = 0;
-      for (const l of links) {
-        let f;
-        try {
-          f = parse(l.href);
-        } catch {
-          continue;
-        }
-        if (f.id === x.id) continue;
-        valid++;
-        if (j.seen.includes(f.id)) continue;
-        j.seen.push(f.id);
-        f.name = x.name + " / " + (l.name.trim().slice(0, 240) || f.id);
-        if (f.folder) j.todo.push(f);
-        else j.files.push(f);
-      }
-      if (!valid) j.skipped.push(x);
-      j.todo.shift();
-      save();
-    }
-    j.status = j.skipped.length ? "Listing incomplete" : "Public listing read";
-  } catch {
-    j.status = c.signal.aborted
-      ? "Paused"
-      : "Listing unavailable. Open in Drive or retry";
-  } finally {
-    runners.delete(j);
-    save();
+      (tab ? "No matching transfers" : "No transfers yet") +
+      "</strong><p>File progress and retries will appear here.</p></div>";
+  if ($("#jobs").innerHTML !== markup) {
+    $("#jobs").innerHTML = markup;
+    if ($(".detail")) $(".detail").scrollTop = scroll;
   }
 }
-$("form").onsubmit = (e) => {
+async function pick() {
+  destination = await window.showDirectoryPicker({
+    mode: "readwrite",
+    id: "parcel",
+  });
+  render();
+}
+function report(e) {
+  if (e.name !== "AbortError")
+    warn(
+      e.message || "Could not access this folder. Choose another destination.",
+    );
+}
+$("#choose").onclick = () => pick().catch(report);
+$("form").onsubmit = async (e) => {
   e.preventDefault();
-  $("#alert").textContent = "";
+  warn("");
   let f;
   try {
     f = parse(input.value.trim());
   } catch {
-    $("#alert").textContent = "Paste a valid Google Drive file or folder link.";
+    return warn("Paste a public Google Drive file or folder link.");
+  }
+  try {
+    if (!destination) await pick();
+    if (
+      (await destination.requestPermission({ mode: "readwrite" })) !== "granted"
+    )
+      return warn("Allow write access to your selected folder.");
+    const j = {
+      uid: crypto.randomUUID(),
+      dir: destination,
+      created: Date.now(),
+      state: "Queued",
+      nodes: [{ ...f, state: "Waiting", path: [], ancestors: [], bytes: 0 }],
+    };
+    jobs.unshift(j);
+    input.value = "";
+    $("nav button").click();
+    await store(j);
+    next();
+  } catch (e) {
+    report(e);
+  }
+};
+$("#jobs").onclick = async (e) => {
+  const action = e.target.dataset.action;
+  if (!action) return;
+  const j = jobs.find((x) => x.uid === e.target.closest("article").dataset.id);
+  if (action === "details") {
+    expanded = expanded === j.uid ? null : j.uid;
+    return render();
+  }
+  if (action === "pause") {
+    if (active === j) controller.abort();
+    else {
+      j.state = "Paused";
+      await store(j);
+      render();
+    }
     return;
   }
-  f.name = (f.folder ? "Folder " : "File ") + f.id.slice(0, 12);
-  const j = {
-    name: f.folder ? f.name : "Public file",
-    view: f.view,
-    folder: f.folder,
-    seen: [f.id],
-    files: f.folder ? [] : [f],
-    todo: f.folder ? [f] : [],
-    skipped: [],
-  };
-  jobs.unshift(j);
-  input.value = "";
-  $("nav button").click();
-  if (f.folder) scan(j);
-  else send(j, f);
-};
-$("#jobs").onclick = (e) => {
-  const j = jobs[e.target.closest("article")?.dataset.job];
-  if (!j) return;
-  if (e.target.hasAttribute("data-file"))
-    send(j, j.files[e.target.dataset.file]);
-  if (e.target.hasAttribute("data-run")) {
-    if (runners.has(j)) runners.get(j).abort();
-    else scan(j);
+  try {
+    if ((await j.dir.requestPermission({ mode: "readwrite" })) !== "granted")
+      return warn("Allow folder access to continue.");
+    if (active === j || j.state === "Queued") return;
+    if (action === "verify") j.verify = true;
+    if (action === "retry" || action === "one")
+      j.nodes.forEach((f, i) => {
+        if (
+          f.state === "Failed" &&
+          (action === "retry" || i === Number(e.target.dataset.index))
+        )
+          f.state = "Waiting";
+      });
+    j.error = "";
+    j.state = "Queued";
+    await store(j);
+    next();
+  } catch (e) {
+    report(e);
   }
 };
 $("#paste").onclick = async () => {
@@ -239,17 +636,17 @@ $("#paste").onclick = async () => {
     input.value = await navigator.clipboard.readText();
   } catch {
     input.focus();
-    $("#alert").textContent = "Paste your link into the field.";
+    warn("Paste your link into the field.");
   }
 };
-$("#clear").onclick = () => {
+$("#clear").onclick = async () => {
   if (
-    jobs.length &&
-    confirm("Clear saved links and stop scans on this device?")
+    !active &&
+    confirm("Remove transfer history? Your files will stay on disk.")
   ) {
-    for (const r of runners.values()) r.abort();
     jobs = [];
-    save();
+    await store();
+    render();
   }
 };
 $("#help").onclick = () => dialog.showModal();
@@ -263,4 +660,8 @@ document.querySelectorAll("nav button").forEach(
       render();
     }),
 );
+setInterval(() => {
+  if (dirty && !$("#jobs button:active")) render();
+}, 350);
 render();
+restore();
