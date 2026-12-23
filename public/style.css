@@ -1290,3 +1290,122 @@ button.important {
     line-height: 1.5;
   }
 }
+
+.batch-choice {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  cursor: pointer;
+  margin-top: 17px;
+  line-height: 1.45;
+  grid-column: 1/-1;
+  font-size: 14px;
+}
+.batch-choice input {
+  width: 19px;
+  height: 19px;
+  flex: none;
+  margin: 1px 0 0;
+  accent-color: #5638cf;
+  cursor: pointer;
+}
+.batch-choice b {
+  font-weight: 650;
+}
+.batch-choice small,
+.batch-bar small {
+  display: block;
+  font-size: 13px;
+  line-height: 1.5;
+  margin-top: 3px;
+  color: #5b556f;
+}
+.batch-choice:has(:checked) b {
+  color: #5330c6;
+}
+.tracking .batch-choice {
+  margin-top: 11px;
+  margin-left: 4px;
+}
+.tracking .batch-choice small {
+  display: inline;
+  margin-left: 7px;
+}
+.batch-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 15px 28px;
+  background: #fff7e6;
+  color: #704211;
+  border-bottom: 1px solid #f3dcb5;
+  flex-wrap: wrap;
+  font-size: 15px;
+  grid-column: 1/-1;
+}
+.batch-bar small {
+  color: #745332;
+}
+.batch-bar.enabled {
+  background: #efedf9;
+  color: #453586;
+  font-size: 14px;
+  padding-block: 11px;
+  border-color: #e7e0fe;
+}
+.batch-bar button {
+  background: #322956;
+  color: white;
+  border-color: #322956;
+  padding: 10px 16px;
+}
+.batch-bar button:hover {
+  background: #5335c5;
+}
+.batch-bar.enabled button {
+  padding: 6px 12px;
+  color: #483491;
+  background: white;
+  border-color: #dad1ff;
+}
+article .batch-bar {
+  margin: 10px 0;
+  border-radius: 12px;
+  padding: 12px 15px;
+}
+#batch-source {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  color: #5337ac;
+}
+#batch-dialog .row {
+  flex-wrap: wrap;
+}
+#batch-dialog .primary {
+  height: auto;
+  padding: 13px 16px;
+}
+.tag.pending {
+  background: #ffefd3;
+  color: #774616;
+}
+@media (max-width: 740px) {
+  .batch-choice {
+    font-size: 14px;
+  }
+  .tracking .batch-choice small {
+    display: block;
+    margin: 3px 0 0;
+  }
+  .batch-bar {
+    padding: 15px;
+    gap: 9px;
+  }
+  .batch-bar:not(.enabled) button {
+    width: 100%;
+  }
+  #monitor .stream button {
+    max-width: 112px;
+  }
+}

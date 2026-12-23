@@ -5,9 +5,9 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <title>Parcel · Drive downloads</title>
-    <link rel="stylesheet" href="/style.css?v=7" />
-    <script defer src="/checkpoint.js?v=7"></script>
-    <script defer src="/app.js?v=7"></script>
+    <link rel="stylesheet" href="/style.css?v=8" />
+    <script defer src="/checkpoint.js?v=8"></script>
+    <script defer src="/app.js?v=8"></script>
   </head>
   <body>
     <header>
@@ -94,6 +94,17 @@
               <i data-icon="down"></i>Download
             </button>
           </form>
+          <label class="batch-choice"
+            ><input type="checkbox" id="batch-next" autocomplete="off" />
+            <span
+              ><b>Approve large files for this transfer</b>
+              <small
+                >I trust this link and its subfolders. Download files even when
+                Google says they are too large to scan for viruses. Unscanned
+                files may be harmful.</small
+              ></span
+            >
+          </label>
           <div id="alert" role="alert"></div>
           <div class="row scopes">
             Public links only &nbsp; · &nbsp; No ZIPs &nbsp; · &nbsp; No sign-in
@@ -148,6 +159,12 @@
         speed, percentage and ETA.
       </p>
       <p>
+        Choose Approve large files for this transfer only for a trusted link.
+        This applies to Google's size warnings across its subfolders, even after
+        a reload. Use Turn off to stop future automatic approvals. Each new link
+        starts unchecked.
+      </p>
+      <p>
         Parcel streams public content through its server without storing files
         there. Google may limit listings, block downloads or require
         confirmation. Compare the listed count with Drive. Empty folders are
@@ -179,6 +196,26 @@
         History and folder references stay in this browser. Clear history
         removes records, leaving saved files on disk.
       </p>
+    </dialog>
+    <dialog id="batch-dialog" aria-labelledby="batch-heading">
+      <h2 id="batch-heading">Approve large files for this transfer?</h2>
+      <p id="batch-source"></p>
+      <p>
+        Some files are too large for Google to scan for viruses. They may
+        contain harmful software. Only approve if you trust this source and
+        every subfolder.
+      </p>
+      <p>
+        Parcel will submit Google's size warning form for pending files and any
+        later files in this transfer, including after you resume it. Other
+        transfers, security blocks and access limits are unaffected.
+      </p>
+      <div class="row">
+        <button id="batch-cancel" autofocus>Cancel</button
+        ><button class="primary push" id="batch-accept">
+          I trust this transfer
+        </button>
+      </div>
     </dialog>
     <dialog id="review" aria-labelledby="review-heading">
       <h2 id="review-heading">Google Drive virus scan warning</h2>

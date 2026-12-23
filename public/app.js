@@ -212,7 +212,24 @@ async function restore() {
           delete f.assembly;
           delete f.retryAt;
         }
-      if (!["Saved", "Needs attention"].includes(j.state)) j.state = "Paused";
+      // Old releases saved standard size warnings as generic failures.
+      // A legacy message is a hint to refetch, never authority to submit.
+      for (const f of j.nodes)
+        if (
+          !f.folder &&
+          f.state === "Failed" &&
+          f.error ===
+            "Google cannot scan this file for viruses. Review it before downloading."
+        )
+          f.state = PENDING;
+      if (
+        j.state === "Needs attention" &&
+        !j.nodes.some((f) => f.state === "Failed") &&
+        j.nodes.some(awaiting)
+      )
+        j.state = PENDING;
+      if (!["Saved", "Needs attention", PENDING].includes(j.state))
+        j.state = "Paused";
       for (const f of j.nodes)
         if (["Saving", "Retrying"].includes(f.state)) {
           f.state = "Waiting";
@@ -241,10 +258,113 @@ const sleep = (ms, signal) =>
     };
     signal?.addEventListener("abort", onAbort, { once: true });
   });
-// Consent exists only in this tab, for one specific file and Google form.
+
+// Only job-level consent is persistent. Google's form fields never enter IndexedDB.
+const PENDING = "Awaiting approval";
+const awaiting = (f) => f.state === PENDING;
 const reviews = new WeakMap(),
-  approvals = new WeakMap();
+  approvals = new WeakMap(),
+  owner = new WeakMap();
+const enabled = (j) =>
+  !!j &&
+  typeof j.uid === "string" &&
+  j.sizeConsent?.uid === j.uid &&
+  j.sizeConsent?.scope === "size-only";
+function grant(j) {
+  j.sizeConsent = { uid: j.uid, scope: "size-only", time: Date.now() };
+}
+const pendingCount = (j) => j.nodes.filter(awaiting).length;
+function validReview(problem, f, status) {
+  const form = problem?.review;
+  return (
+    !f.folder &&
+    !f.type &&
+    status === 409 &&
+    form?.kind === "size-only" &&
+    form.id === f.id &&
+    typeof form.label === "string" &&
+    typeof form.confirm === "string" &&
+    typeof form.uuid === "string" &&
+    $valid.test(form.confirm) &&
+    $valid.test(form.uuid)
+  );
+}
+const pumps = new WeakMap();
+function wake(j) {
+  if (active !== j || !["Scanning", "Saving"].includes(j.state))
+    j.state = "Queued";
+  else {
+    j.wake = true;
+    pumps.get(j)?.();
+  }
+  dirty = true;
+}
+function batchNotice(j) {
+  const count = pendingCount(j);
+  if (j.state === "Saved") return "";
+  if (enabled(j))
+    return (
+      '<div class="batch-bar enabled"><span>Large files approved for this transfer</span>' +
+      btn("batch-off", "Turn off") +
+      "</div>"
+    );
+  if (!count && !["Saving", "Scanning", "Queued", "Paused"].includes(j.state))
+    return "";
+  return (
+    '<div class="batch-bar"><span><b>' +
+    (count ? count + " awaiting approval" : "Large file approvals") +
+    "</b><small>Only Google’s file-size warnings, including subfolders.</small></span>" +
+    btn("batch", "Approve large files") +
+    "</div>"
+  );
+}
+function openBatch(j) {
+  const dlg = $("#batch-dialog");
+  const root = j.nodes[0];
+  $("#batch-source").textContent =
+    (root.local || root.name || root.id) +
+    " · " +
+    pendingCount(j) +
+    " awaiting approval";
+  $("#batch-cancel").onclick = () => dlg.close();
+  $("#batch-accept").onclick = async () => {
+    if (!dlg.open || !jobs.includes(j) || j.state === "Saved") return;
+    dlg.close();
+    try {
+      if ((await j.dir.requestPermission({ mode: "readwrite" })) !== "granted")
+        return warn("Allow access to your destination first.");
+      if (!jobs.includes(j) || j.state === "Saved") return;
+      grant(j);
+      let count = 0;
+      for (const f of j.nodes) {
+        if (!awaiting(f)) continue;
+        // Restored jobs have no cached form and must obtain one from Google.
+        const form = reviews.get(f);
+        if (form?.id === f.id && form.kind === "size-only")
+          approvals.set(f, form);
+        else approvals.delete(f);
+        reviews.delete(f);
+        f.state = "Waiting";
+        f.error = "";
+        f.attempts = 0;
+        count++;
+      }
+      if (count && j.state !== "Paused") wake(j);
+      await store(j);
+      next();
+      toast(
+        j.state === "Paused"
+          ? "Large files approved. Resume when ready."
+          : "Large files approved for this transfer",
+      );
+    } catch (e) {
+      report(e);
+    }
+  };
+  dlg.showModal();
+}
 async function request(f, signal, offset = null) {
+  const submitted = approvals.get(f);
   const r = await fetch(f.folder ? "/listing" : "/media", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -252,7 +372,7 @@ async function request(f, signal, offset = null) {
       id: f.id,
       key: f.key,
       type: f.type,
-      approval: approvals.get(f),
+      approval: submitted,
       offset,
     }),
     signal:
@@ -263,12 +383,32 @@ async function request(f, signal, offset = null) {
   });
   if (!r.ok) {
     const problem = await r.json().catch(() => null);
-    if (problem?.review?.id === f.id) {
+
+    if (validReview(problem, f, r.status)) {
       approvals.delete(f);
-      reviews.set(f, problem.review);
+      if (submitted) {
+        reviews.delete(f);
+        throw permanent(
+          "Google repeated its warning after confirmation. Open in new tab to check Drive or import the original.",
+        );
+      }
       if (!f.name && problem.review.label)
         f.name = problem.review.label.replace(/\s*\([^()]+\)\s*$/, "").trim();
-    } else if (r.status < 500) reviews.delete(f);
+      if (enabled(owner.get(f))) {
+        signal.throwIfAborted();
+        approvals.set(f, problem.review);
+        return request(f, signal, offset);
+      }
+      reviews.set(f, problem.review);
+      throw Object.assign(
+        permanent("Google cannot scan this file for viruses."),
+        { needsApproval: true },
+      );
+    }
+    if (r.status < 500 && r.status !== 429) {
+      reviews.delete(f);
+      approvals.delete(f);
+    }
     const msg = problem?.error || "Service unavailable (" + r.status + ")";
     throw Object.assign(Error(msg), {
       permanent: r.status < 500 && r.status !== 429,
@@ -630,7 +770,7 @@ async function importOriginal(j, f, file) {
     active ||
     !jobs.includes(j) ||
     j.state === "Queued" ||
-    f.state !== "Failed"
+    (f.state !== "Failed" && !awaiting(f))
   )
     return;
   const previous = { ...f },
@@ -664,6 +804,7 @@ async function importOriginal(j, f, file) {
   }
 }
 async function processNode(j, f, jobSignal) {
+  owner.set(f, j);
   const fileCtrl = new AbortController();
   const onJobAbort = () => fileCtrl.abort(jobSignal.reason);
   jobSignal.addEventListener("abort", onJobAbort, { once: true });
@@ -702,7 +843,7 @@ async function processNode(j, f, jobSignal) {
           attempt === MAX_ATTEMPTS - 1 ||
           e instanceof DOMException
         ) {
-          f.state = "Failed";
+          f.state = e.needsApproval ? PENDING : "Failed";
           if (e instanceof DOMException && e.name === "NotFoundError") {
             f.error =
               "Destination folder was moved, deleted, or is no longer accessible. Click Change folder to pick a new folder and retry.";
@@ -793,23 +934,49 @@ async function run(j) {
         j.nodes.find(
           (f) => !f.folder && f.state === "Waiting" && !inFlight.has(f),
         );
-      const runner = async () => {
-        while (!signal.aborted) {
-          const item = pickNext();
-          if (!item) break;
-          await processNode(j, item, signal);
-        }
-      };
+      // Keep available slots usable when warnings are approved while another
+      // file is still downloading. Finish only after all active writes settle.
       const slots = Math.max(1, Math.min(5, maxParallel));
-      const workers = Array.from({ length: slots }, () => runner());
-      const results = await Promise.allSettled(workers);
-      const rejected = results.find((x) => x.status === "rejected");
-      if (rejected) throw rejected.reason;
+      await new Promise((resolve, reject) => {
+        let running = 0,
+          error = null;
+        function pump() {
+          while (!signal.aborted && !error && running < slots) {
+            const item = pickNext();
+            if (!item) break;
+            running++;
+            processNode(j, item, signal)
+              .catch((e) => {
+                error = e;
+              })
+              .finally(() => {
+                running--;
+                pump();
+              });
+          }
+          if (!running) {
+            pumps.delete(j);
+            if (error) reject(error);
+            else resolve();
+          }
+        }
+        pumps.set(j, pump);
+        pump();
+      });
     }
     signal.throwIfAborted();
     const hasFailed = j.nodes.some((f) => f.state === "Failed");
     const hasPaused = j.nodes.some((f) => f.state === "Paused");
-    j.state = hasFailed ? "Needs attention" : hasPaused ? "Paused" : "Saved";
+    j.state = hasFailed
+      ? "Needs attention"
+      : hasPaused
+        ? "Paused"
+        : j.nodes.some(awaiting)
+          ? PENDING
+          : "Saved";
+    if (j.wake && j.nodes.some((f) => f.state === "Waiting"))
+      j.state = "Queued";
+    delete j.wake;
   } catch (e) {
     j.state = "Paused";
     j.error = signal.aborted ? "" : e.message;
@@ -867,7 +1034,11 @@ function jobProgressStats(j) {
   const remainingBytes =
     allTotalsKnown && knownTotal > downloaded ? knownTotal - downloaded : 0;
   const eta =
-    !failed && !pausedFiles && bps > 0 && remainingBytes > 0
+    !failed &&
+    !j.nodes.some(awaiting) &&
+    !pausedFiles &&
+    bps > 0 &&
+    remainingBytes > 0
       ? remainingBytes / bps
       : 0;
   const frac =
@@ -910,6 +1081,7 @@ function renderFileList(j, busy, jobPaused) {
         return false;
       if (filter === "waiting" && f.state !== "Waiting") return false;
       if (filter === "paused" && f.state !== "Paused") return false;
+      if (filter === "approval" && !awaiting(f)) return false;
       if (filter === "failed" && f.state !== "Failed") return false;
       if (filter === "saved" && f.state !== "Saved") return false;
       if (query) {
@@ -927,6 +1099,7 @@ function renderFileList(j, busy, jobPaused) {
       const url = driveUrl(f);
       const isActiveFile = ["Saving", "Retrying"].includes(f.state);
       const isFailed = f.state === "Failed";
+      const needs = awaiting(f);
       const isPausedFile = f.state === "Paused";
       const isWaiting = f.state === "Waiting";
       const filePct =
@@ -944,17 +1117,19 @@ function renderFileList(j, busy, jobPaused) {
         f.state === "Retrying"
           ? "Retrying " + (f.attempts || 1) + "/" + MAX_ATTEMPTS
           : f.state;
-      const tagCls = isFailed
-        ? "failed"
-        : f.state === "Saved"
-          ? "done"
-          : f.state === "Retrying"
-            ? "retrying"
-            : isPausedFile
-              ? "paused"
-              : isActiveFile
-                ? "saving"
-                : "";
+      const tagCls = needs
+        ? "pending"
+        : isFailed
+          ? "failed"
+          : f.state === "Saved"
+            ? "done"
+            : f.state === "Retrying"
+              ? "retrying"
+              : isPausedFile
+                ? "paused"
+                : isActiveFile
+                  ? "saving"
+                  : "";
       const metaParts = f.folder
         ? ["Folder"]
         : [
@@ -975,7 +1150,9 @@ function renderFileList(j, busy, jobPaused) {
         metaParts.push("Drive: " + f.name);
       if (f.check) metaParts.push(size(savedBytes(f)) + " checkpointed");
       const fileActions = [];
-      if (reviews.has(f))
+      if (needs && !reviews.has(f) && !busy)
+        fileActions.push(btn("reload-warning", "Refresh warning", i));
+      if (needs && reviews.has(f))
         fileActions.push(btn("review", "Review warning", i, "important"));
       if (!busy && f.check) fileActions.push(btn("restart", "Restart file", i));
       if (!f.folder) {
@@ -984,7 +1161,7 @@ function renderFileList(j, busy, jobPaused) {
         else if (isPausedFile) fileActions.push(btn("resume-one", "Resume", i));
         if (isFailed && !busy && !reviews.has(f))
           fileActions.push(btn("one", "Retry", i));
-        if (isFailed && !busy && (f.name || f.local))
+        if ((isFailed || needs) && !busy && (f.name || f.local))
           fileActions.push(btn("import", "Import original", i));
       } else if (isFailed) {
         fileActions.push(btn("one", "Retry", i));
@@ -995,7 +1172,7 @@ function renderFileList(j, busy, jobPaused) {
           '" href="' +
           attr(url) +
           '" target="_blank" rel="noopener noreferrer">' +
-          (isFailed ? "Open in new tab" : "Open") +
+          (isFailed || needs ? "Open in new tab" : "Open") +
           "</a>",
       );
       fileActions.push(btn("copy-one", "Copy", i));
@@ -1037,6 +1214,7 @@ function renderFileToolbar(j) {
       .length,
     waiting: j.nodes.filter((f) => f.state === "Waiting").length,
     paused: j.nodes.filter((f) => f.state === "Paused").length,
+    approval: pendingCount(j),
     failed: j.nodes.filter((f) => f.state === "Failed").length,
     saved: j.nodes.filter((f) => f.state === "Saved").length,
   };
@@ -1045,6 +1223,7 @@ function renderFileToolbar(j) {
     ["active", "Active"],
     ["waiting", "Waiting"],
     ["paused", "Paused"],
+    ["approval", PENDING],
     ["failed", "Failed"],
     ["saved", "Saved"],
   ]
@@ -1078,13 +1257,16 @@ function updateLiveStatus() {
       (n, j) => n + j.nodes.filter((f) => f.state === "Failed").length,
       0,
     );
-    el.textContent = failedTotal
-      ? failedTotal + " failed file" + (failedTotal === 1 ? "" : "s")
-      : jobs.length
-        ? jobs.some((j) => j.state === "Paused")
-          ? "Paused"
-          : "All caught up"
-        : "";
+    const waitingApproval = jobs.reduce((n, j) => n + pendingCount(j), 0);
+    el.textContent = waitingApproval
+      ? waitingApproval + " awaiting approval"
+      : failedTotal
+        ? failedTotal + " failed file" + (failedTotal === 1 ? "" : "s")
+        : jobs.length
+          ? jobs.some((j) => j.state === "Paused")
+            ? "Paused"
+            : "All caught up"
+          : "";
     return;
   }
   const s = jobProgressStats(active);
@@ -1116,7 +1298,7 @@ function monitor() {
   const j =
     active ||
     jobs.find((x) => x.state === "Paused") ||
-    jobs.find((x) => x.state === "Needs attention");
+    jobs.find((x) => x.state === "Needs attention" || x.state === PENDING);
   panel.hidden = !j;
   document.body.classList.toggle("tracking", !!j);
   if (!j) return;
@@ -1125,7 +1307,7 @@ function monitor() {
     scanning = j.state === "Scanning",
     paused = j.state === "Paused";
   const live = active === j;
-  const pending = j.nodes.filter((f) => reviews.has(f));
+  const pending = j.nodes.filter(awaiting);
   const show = live
     ? [...s.activeFiles, ...s.files.filter((f) => f.state === "Paused")].slice(
         0,
@@ -1134,6 +1316,7 @@ function monitor() {
     : s.files
         .filter(
           (f) =>
+            awaiting(f) ||
             f.state === "Failed" ||
             f.state === "Paused" ||
             f.state === "Waiting",
@@ -1205,13 +1388,15 @@ function monitor() {
             pct +
             "%") +
         "</div>" +
-        (reviews.has(f)
-          ? btn("review", "Review warning", ix)
-          : live && f.state !== "Paused"
-            ? btn("pause-one", "Pause", ix)
-            : f.state === "Failed"
-              ? btn("one", "Retry", ix)
-              : btn("resume-one", "Resume", ix)) +
+        (awaiting(f) && !reviews.has(f)
+          ? btn("reload-warning", "Refresh warning", ix)
+          : reviews.has(f)
+            ? btn("review", "Review warning", ix)
+            : live && f.state !== "Paused"
+              ? btn("pause-one", "Pause", ix)
+              : f.state === "Failed"
+                ? btn("one", "Retry", ix)
+                : btn("resume-one", "Resume", ix)) +
         "</div>"
       );
     })
@@ -1220,7 +1405,9 @@ function monitor() {
     ? btn("pause", "Pause transfer")
     : paused
       ? btn("resume", "Resume transfer")
-      : btn("view-failed", "Show failed");
+      : pending.length
+        ? btn("view-approval", "View pending")
+        : btn("view-failed", "Show failed");
   const checkpoint = j.nodes.filter((f) => f.check);
   const parts = checkpoint.reduce((n, f) => n + savedBytes(f), 0);
   const help = checkpoint.length
@@ -1228,14 +1415,8 @@ function monitor() {
       size(parts) +
       " checkpointed · Keep Parcel-parts folders until complete. Allow up to twice the file size on disk.</div>"
     : "";
-  const warning = pending.find((f) => !show.includes(f));
-  const notice = warning
-    ? '<div class="notice row">Google cannot scan ' +
-      escape(warning.name || "this file") +
-      ". " +
-      btn("review", "Review warning", j.nodes.indexOf(warning)) +
-      "</div>"
-    : "";
+  const notice = batchNotice(j);
+  panel.dataset.job = j.uid;
   updatePanel(
     panel,
     '<div data-id="' +
@@ -1265,8 +1446,8 @@ function monitor() {
         .map(([k, v]) => "<div><span>" + k + "</span><b>" + v + "</b></div>")
         .join("") +
       "</div></div>" +
-      current +
       notice +
+      current +
       help +
       "</div>",
   );
@@ -1274,11 +1455,14 @@ function monitor() {
 $("#monitor").onclick = (e) => {
   const b = e.target.closest("button");
   if (!b) return;
-  if (b.dataset.action === "view-failed") {
+  if (["view-failed", "view-approval"].includes(b.dataset.action)) {
     const id = b.closest("[data-id]").dataset.id;
     $("nav button").click();
     expanded = id;
-    fileFilters.set(id, "failed");
+    fileFilters.set(
+      id,
+      b.dataset.action === "view-approval" ? "approval" : "failed",
+    );
     render();
     document
       .querySelector('#jobs article[data-id="' + id + '"]')
@@ -1335,7 +1519,7 @@ function render() {
         ![
           true,
           busy || paused,
-          j.state === "Needs attention",
+          j.state === "Needs attention" || j.state === PENDING,
           j.state === "Saved",
         ][tab]
       )
@@ -1363,6 +1547,8 @@ function render() {
       ];
       if (s.activeFiles.length) metaBits.push(s.activeFiles.length + " active");
       if (s.pausedFiles) metaBits.push(s.pausedFiles + " paused");
+      if (pendingCount(j))
+        metaBits.push(pendingCount(j) + " awaiting approval");
       if (s.failed) metaBits.push(s.failed + " failed");
       metaBits.push(j.dir.name || "Selected folder");
       return (
@@ -1398,6 +1584,9 @@ function render() {
         "</span></div>" +
         (j.warning || j.error
           ? '<div class="error">' + escape(j.warning || j.error) + "</div>"
+          : "") +
+        ($("#monitor").hidden || $("#monitor").dataset.job !== j.uid
+          ? batchNotice(j)
           : "") +
         (s.failed
           ? '<div class="fail-banner"><span><strong>' +
@@ -1499,6 +1688,8 @@ $("form").onsubmit = async (e) => {
         },
       ],
     };
+    if ($("#batch-next").checked) grant(j);
+    $("#batch-next").checked = false;
     jobs.unshift(j);
     input.value = "";
     $("nav button").click();
@@ -1526,6 +1717,27 @@ $("#jobs").onclick = async (e) => {
     (x) => x.uid === e.target.closest("[data-id]")?.dataset.id,
   );
   if (!j) return;
+  if (action === "batch") return openBatch(j);
+  if (action === "batch-off") {
+    delete j.sizeConsent;
+    for (const f of j.nodes) if (!inFlight.has(f)) approvals.delete(f);
+    await store(j);
+    render();
+    toast("Future warnings will need approval");
+    return;
+  }
+  if (action === "reload-warning") {
+    const f = j.nodes[Number(e.target.dataset.index)];
+    if (!f || !awaiting(f)) return;
+    if ((await j.dir.requestPermission({ mode: "readwrite" })) !== "granted")
+      return warn("Allow folder access first.");
+    f.state = "Waiting";
+    f.error = "";
+    wake(j);
+    await store(j);
+    next();
+    return;
+  }
   if (action === "review") {
     const f = j.nodes[Number(e.target.dataset.index)],
       form = reviews.get(f);
@@ -1550,7 +1762,7 @@ $("#jobs").onclick = async (e) => {
         f.error = "";
         f.state = "Waiting";
         f.userPaused = false;
-        if (active !== j) j.state = "Queued";
+        wake(j);
         await store(j);
         next();
       } catch (err) {
@@ -1598,7 +1810,7 @@ $("#jobs").onclick = async (e) => {
   if (action === "import") {
     const f = j.nodes[Number(e.target.dataset.index)];
     if (active) return toast("Pause active transfers before importing.");
-    if (!f || f.folder || f.state !== "Failed") return;
+    if (!f || f.folder || (f.state !== "Failed" && !awaiting(f))) return;
     const picker = document.createElement("input");
     picker.type = "file";
     picker.onchange = () => importOriginal(j, f, picker.files[0]);
@@ -1715,6 +1927,7 @@ $("#jobs").onclick = async (e) => {
       f.userPaused = false;
       f.state = "Waiting";
       f.error = "";
+      pumps.get(j)?.();
       if (active !== j && j.state !== "Queued") {
         j.state = "Queued";
         j.error = "";
@@ -1768,6 +1981,7 @@ $("#jobs").onclick = async (e) => {
 $("#paste").onclick = async () => {
   try {
     input.value = await navigator.clipboard.readText();
+    resetChangedLink();
   } catch {
     input.focus();
     warn("Paste your link into the field.");
@@ -1800,5 +2014,13 @@ document.querySelectorAll("nav button").forEach(
 setInterval(() => {
   if ((dirty || active) && !$("button:active")) render();
 }, 350);
+$("#batch-next").checked = false;
+let approvedInput = "";
+$("#batch-next").onchange = () => (approvedInput = input.value.trim());
+function resetChangedLink() {
+  if (approvedInput && approvedInput !== input.value.trim())
+    $("#batch-next").checked = false;
+}
+input.addEventListener("input", resetChangedLink);
 render();
 restore();

@@ -109,6 +109,24 @@ async function explainPage(res: Response, id: string, type: string) {
     await reader?.cancel().catch(() => {});
   }
   const text = sample.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ");
+  if (
+    /malware|infected|abus(?:e|ive)|dangerous|harmful|violat(?:e|ion)|blocked|phishing|suspicious|known virus|contains a virus|virus detected|unsafe|malicious/i.test(
+      text,
+    )
+  )
+    return fail(
+      "Google reported a security or policy restriction. Parcel cannot approve this file.",
+    );
+  if (/quota|too many users|download limit|exceeded/i.test(text))
+    return fail("Google's download quota was reached. Try later.");
+  if (
+    /sign in|request access|access denied|permission|not authorized|forbidden|access required|disabled downloads/i.test(
+      text,
+    )
+  )
+    return fail(
+      "Google requires sign-in or permission. Check access in Drive.",
+    );
   // Only offer Google's own GET form for the size warning. Never infer
   // confirmation values, send cookies or follow arbitrary form actions.
   const fields: Record<string, string> = Object.create(null);
@@ -123,10 +141,12 @@ async function explainPage(res: Response, id: string, type: string) {
     /too large for google to scan for viruses/i.test(text) &&
     !/malware|infected|abusive|quota|dangerous/i.test(text)
   ) {
-    for (const m of form[1].matchAll(
-      /<input type="hidden" name="([a-z]+)" value="([^"]*)"/gi,
-    ))
-      fields[m[1]] = decode(m[2]);
+    const inputs = [
+      ...form[1].matchAll(
+        /<input type="hidden" name="([a-z]+)" value="([^"]*)"/gi,
+      ),
+    ];
+    for (const m of inputs) fields[m[1]] = decode(m[2]);
     const label = decode(
       text
         .split(/scan this file for viruses\./i)
@@ -135,6 +155,10 @@ async function explainPage(res: Response, id: string, type: string) {
         ?.trim() || "",
     ).slice(-350);
     if (
+      /<title>Google Drive - Virus scan warning<\/title>/i.test(sample) &&
+      (form[1].match(/<input\b/gi) || []).length === inputs.length + 1 &&
+      /<input type="submit" id="uc-download-link"/i.test(form[1]) &&
+      Object.keys(fields).length === inputs.length &&
       fields.id === id &&
       fields.export === "download" &&
       valid.test(fields.confirm || "") &&
@@ -147,7 +171,13 @@ async function explainPage(res: Response, id: string, type: string) {
         {
           error:
             "Google cannot scan this file for viruses. Review it before downloading.",
-          review: { id, label, confirm: fields.confirm, uuid: fields.uuid },
+          review: {
+            kind: "size-only",
+            id,
+            label,
+            confirm: fields.confirm,
+            uuid: fields.uuid,
+          },
         },
         { status: 409, headers },
       );
@@ -177,7 +207,7 @@ async function media(
   type: string,
   offset: number | null,
   limit: number,
-  approval?: { id: string; confirm: string; uuid: string },
+  approval?: { kind: string; id: string; confirm: string; uuid: string },
 ) {
   const ext = formats.get(type);
   let url = new URL(
@@ -197,6 +227,7 @@ async function media(
   if (approval) {
     if (
       type ||
+      approval.kind !== "size-only" ||
       approval.id !== id ||
       !valid.test(approval.confirm || "") ||
       !valid.test(approval.uuid || "")
