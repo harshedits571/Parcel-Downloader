@@ -1,6 +1,6 @@
 // A completed local part is immutable. Persist its length and digest only after
 // close(), so a tab crash cannot advance the cursor past committed data.
-const RANGE = 4194304,
+const RANGE = 16777216,
   PART = 128 * 1024 * 1024,
   STAGE = 32 * 1024 * 1024;
 const savedBytes = (f) => f.check?.bytes || 0;
@@ -34,12 +34,15 @@ function validateRange(r, start, total, version) {
   }
   return end;
 }
-async function fetchRange(f, signal, start, total, version, initial) {
+async function fetchRange(f, signal, start, total, version, initial, onProgress) {
   for (let attempt = 0; ; attempt++) {
     signal.throwIfAborted();
     let r;
     try {
-      r = attempt === 0 && initial ? initial : await request(f, signal, start);
+      r =
+        attempt === 0 && initial
+          ? initial
+          : await request(f, signal, start, RANGE);
       const end = validateRange(r, start, total, version);
       const part = new Uint8Array(end - start);
       let n = 0;
@@ -49,6 +52,7 @@ async function fetchRange(f, signal, start, total, version, initial) {
           throw permanent("Drive sent more data than requested.");
         part.set(chunk, n);
         n += chunk.length;
+        if (onProgress) onProgress(start + n);
       }
       if (n !== part.length) throw Error("Incomplete data at " + size(start));
       if (
@@ -93,27 +97,54 @@ async function writePart(j, f, dir, signal, first) {
   const writer = await handle.createWritable({ mode: "exclusive" });
   const hashes = [];
   let interrupted = null;
+  let nextPromise = null;
+  const startFetch = (offset, initial) => {
+    const p = fetchRange(
+      f,
+      signal,
+      offset,
+      c.total,
+      c.version,
+      initial,
+      (liveBytes) => {
+        if (liveBytes > f.bytes) {
+          f.bytes = liveBytes;
+          recordSpeed(f, f.bytes);
+          dirty = true;
+        }
+      },
+    );
+    // Avoid unhandled rejection if we exit before awaiting the prefetched range.
+    p.catch(() => {});
+    return p;
+  };
   try {
-    while (c.bytes + part.length < c.total && part.length < PART) {
+    let cursor = c.bytes + part.length;
+    if (cursor < c.total && part.length < PART) {
+      nextPromise = startFetch(cursor, first);
+      first = null;
+    }
+    while (nextPromise) {
       let chunk;
       try {
-        chunk = await fetchRange(
-          f,
-          signal,
-          c.bytes + part.length,
-          c.total,
-          c.version,
-          first,
-        );
+        chunk = await nextPromise;
       } catch (e) {
         interrupted = e;
+        nextPromise = null;
         break;
       }
-      first = null;
-      await writer.write(chunk);
-      hashes.push(await hashBytes(chunk));
+      cursor += chunk.length;
+      // Pipeline the next range over the network while writing & hashing this one.
+      nextPromise =
+        cursor < c.total && part.length + chunk.length < PART
+          ? startFetch(cursor, null)
+          : null;
+      await Promise.all([
+        writer.write(chunk),
+        hashBytes(chunk).then((h) => hashes.push(h)),
+      ]);
       part.length += chunk.length;
-      f.bytes = c.bytes + part.length;
+      if (c.bytes + part.length > f.bytes) f.bytes = c.bytes + part.length;
       recordSpeed(f, f.bytes);
       dirty = true;
     }
@@ -211,6 +242,7 @@ async function download(j, f, signal) {
           f,
           signal,
           !f.type && (c || video(f) || !f.name) ? offset : null,
+          RANGE,
         );
   if (first && first.status !== 206 && !first.headers.has("x-parcel-range")) {
     if (c) {
